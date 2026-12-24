@@ -241,6 +241,59 @@ const send = (endpoint, data) =>
         0,
       ]),
     )
+    // Some Cast decoders report playback but expose black pixels to WebGL.
+    // Require the receiver to map both colors and loop across a partial page.
+    const video = require('node:child_process').execFileSync('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=red:s=96x160:r=30:d=1',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=blue:s=96x160:r=30:d=0.5',
+      '-filter_complex',
+      '[0:v][1:v]concat=n=2:v=1:a=0',
+      '-an',
+      '-c:v',
+      'libvpx',
+      '-f',
+      'webm',
+      'pipe:1',
+    ])
+    const clip = await (await fetch(url + 'upload/webm', { method: 'POST', body: video })).json()
+    const manifest = new URL('frames/' + clip, live)
+    assert.equal((await fetch(manifest)).status, 200)
+    assert.equal(await (await fetch(manifest)).json(), 45)
+    assert.equal((await fetch(new URL('/live/invalid/frames/' + clip, url))).status, 404)
+    const room = read('room.json')
+    room.scenes[room.active].layers.first = { source: clip, fit: 'Stretch' }
+    await receiver.evaluate(() => {
+      const upload = WebGLRenderingContext.prototype.texImage2D
+      WebGLRenderingContext.prototype.texImage2D = function (...args) {
+        if (args.at(-1) instanceof HTMLVideoElement) throw Error('native video is not readable')
+        return upload.apply(this, args)
+      }
+    })
+    assert((await send('state', room)).ok)
+    for (const channel of [0, 2, 0]) {
+      await receiver.waitForFunction((c) => {
+        const gl = document.querySelector('canvas').getContext('webgl')
+        const px = new Uint8Array(4)
+        gl.readPixels(
+          gl.drawingBufferWidth / 2,
+          gl.drawingBufferHeight / 2,
+          1,
+          1,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          px,
+        )
+        return px[c] > 170 && px[2 - c] < 45
+      }, channel)
+    }
     status()
     await click('deploy')
     await page.getByRole('button', { name: 'Stop' }).click()

@@ -38,6 +38,10 @@ Live Cast targets 30 fps. Tap the frame rate to see the render resolution. The r
 
 Aurora, Orbit, Prism and Contour on unmasked quads render on the GPU. Repeated patterns with the same color and speed share their animation. Aurora and Orbit use fewer, thicker lines on Cast. Masks, spanning, other shapes and video can cost more to draw. Grid is the lightest option for aligning surfaces.
 
+Some Cast receivers decode video but give WebGL black frames. For MP4 and WebM clips up to two minutes, live Cast uses FFmpeg to build a local cache of JPEG sheets at 30 fps and up to 320 pixels on the long edge. The first use can take several seconds. A single short loop can stay in GPU memory after its first pass. Multiple clips or longer loops can run slower. HDMI and the controller still use the original media.
+
+The cache lives alongside the clip in a directory ending in `.frames`. It can be rebuilt after removal while the service is stopped. When FFmpeg is unavailable or a clip exceeds the limit, playback falls back to native video, which can appear black on affected devices.
+
 ### Media and microphone
 
 Use **Create ? Browse library** to search imported media by name or collection. Selecting a clip changes the current layer. Use **Apply across surfaces** to repeat it. The gallery accepts optional asset fields `group`, `poster` (a local JPG filename), `portrait` and `cast` (a smaller copy for Cast). Set `beats` to the number of beats in a seamless loop to enable tempo following. Keep the same duration in both copies. Personal media stays on the server and is separate from this repository.
