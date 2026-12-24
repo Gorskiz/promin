@@ -38,9 +38,9 @@ Live Cast targets 30 fps. Tap the frame rate to see the render resolution. The r
 
 Aurora, Orbit, Prism and Contour on unmasked quads render on the GPU. Repeated patterns with the same color and speed share their animation. Aurora and Orbit use fewer, thicker lines on Cast. Masks, spanning, other shapes and video can cost more to draw. Grid is the lightest option for aligning surfaces.
 
-Some Cast receivers decode video but give WebGL black frames. For MP4 and WebM clips up to two minutes, live Cast uses FFmpeg to build a local cache of JPEG sheets at 30 fps and up to 320 pixels on the long edge. The first use can take several seconds. A single short loop can stay in GPU memory after its first pass. Multiple clips or longer loops can run slower. HDMI and the controller still use the original media.
+Some Cast receivers decode video but give WebGL black frames. For MP4 and WebM clips up to two minutes, live Cast uses FFmpeg to build a local cache of JPEG sheets at 30 fps and up to 320 pixels on the long edge. The first use can take several seconds. When multiple videos are visible, the receiver divides its texture budget by mapped area. Larger surfaces get more detail. Repeated uses of a clip share the size of its largest surface. The player can keep up to 16 distinct loops of ten seconds or less in GPU memory after the first pass. Longer clips stream in batches and can run slower. HDMI and the controller still use the original media.
 
-The cache lives alongside the clip in a directory ending in `.frames`. It can be rebuilt after removal while the service is stopped. When FFmpeg is unavailable or a clip exceeds the limit, playback falls back to native video, which can appear black on affected devices.
+The cache lives alongside the clip in directories ending in `.frames` or `.frames-<size>`. It can be rebuilt after removal while the service is stopped. When FFmpeg is unavailable or a clip exceeds the limit, playback falls back to native video, which can appear black on affected devices.
 
 ### Media and microphone
 

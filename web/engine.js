@@ -277,14 +277,52 @@ export function renderer(canvas, getURL, makePatterns) {
     }
     return assets.get(file)
   }
-  // Keep the current frame while the following page decodes. A page is a
-  // 6 x 5 contact sheet addressed in row-major order, including short loops.
+  // Budget texture pixels across distinct clips. One clip on several
+  // surfaces shares the resolution of its largest visible projection.
+  let planned, plannedOutput
+  const sizes = new Map()
+  function planClips(p, scene, output, editing) {
+    if (planned === p && plannedOutput === output) return
+    planned = p
+    plannedOutput = output
+    const areas = new Map()
+    for (const s of p.surfaces) {
+      if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
+      const b = scene.layers[s.id],
+        file = b?.cast || b?.source
+      if (!/^\d+\.(mp4|webm)$/.test(file)) continue
+      let twiceArea = 0
+      for (let i = 0; i < 4; i++) {
+        const [x, y] = s.points[i],
+          [a, b] = s.points[(i + 1) % 4]
+        twiceArea += x * b - y * a
+      }
+      areas.set(file, Math.max(areas.get(file) || 0, Math.abs(twiceArea)))
+    }
+    const total = [...areas.values()].reduce((a, b) => a + b, 0)
+    sizes.clear()
+    for (const [file, area] of areas) {
+      // Keep resolution stable while a corner moves, then replan on save.
+      const held = editing && clips.get(file)?.edge
+      const pixels = (80000 * area) / total
+      const edge =
+        areas.size === 1 ? 320 : [192, 128, 96, 64, 48].find((n) => n * n <= pixels) || 32
+      sizes.set(file, held || edge)
+    }
+  }
+  function release(clip) {
+    for (const image of clip.pages.values()) if (image.texture) gl.deleteTexture(image.texture)
+    clip.pages.clear()
+    clip.last = null
+  }
   function framePage(file, b, t, time, clock) {
     let clip = clips.get(file)
-    if (!clip) {
-      clip = { pages: new Map(), position: t, stamp: time }
+    const edge = sizes.get(file) || 320
+    if (clip?.edge !== edge) {
+      if (clip) release(clip)
+      clip = { edge, pages: new Map(), position: t, stamp: time }
       clips.set(file, clip)
-      fetch('frames/' + encodeURIComponent(file))
+      fetch('frames/' + encodeURIComponent(file) + '?edge=' + edge)
         .then((response) => {
           if (response.status === 400) {
             // FFmpeg unavailable, unsupported input or over the cache limit.
@@ -320,8 +358,12 @@ export function renderer(canvas, getURL, makePatterns) {
     clip.stamp = time
     clip.position %= duration
     const index = Math.min(clip.count - 1, Math.floor(clip.position * 30))
-    const current = Math.floor(index / 30)
-    const next = (current + 1) % Math.ceil(clip.count / 30)
+    const columns = edge <= 128 ? 12 : 6,
+      rows = edge <= 128 ? 10 : 5
+    const capacity = columns * rows
+    const pageCount = Math.ceil(clip.count / capacity)
+    const current = Math.floor(index / capacity)
+    const next = (current + 1) % pageCount
     for (const n of [current, next]) {
       if (clip.pages.has(n)) continue
       const page = new Image()
@@ -333,23 +375,24 @@ export function renderer(canvas, getURL, makePatterns) {
           if (clip.pages.get(n) === page) clip.pages.delete(n)
         }, 500)
       }
-      page.src = getURL(file) + '.frames/' + n + '.jpg'
+      page.src = getURL(file) + '.frames' + (edge === 320 ? '' : '-' + edge) + '/' + n + '.jpg'
       clip.pages.set(n, page)
     }
     const image = clip.pages.get(current)
     if (image.naturalWidth && image.complete) {
-      const w = image.naturalWidth / 6,
-        h = image.naturalHeight / 5
-      image.tile = [(index % 6) * w, Math.floor((index % 30) / 6) * h, w, h]
+      const w = image.naturalWidth / columns,
+        h = image.naturalHeight / rows
+      image.tile = [(index % columns) * w, Math.floor((index % capacity) / columns) * h, w, h]
       clip.last = image
     }
-    // Keep a short loop resident for repeat playback. With multiple sources
-    // or long clips only retain the current and upcoming sheets.
+    // Retain every page for short loops within the shared budget.
+    // Long clips stream two sheets at a time.
     const resident =
-      clips.size === 1 &&
       clip.count <= 300 &&
-      (!clip.last ||
-        clip.last.naturalWidth * clip.last.naturalHeight * Math.ceil(clip.count / 30) <= 18_000_000)
+      sizes.size <= 16 &&
+      (edge !== 320 ||
+        !clip.last ||
+        clip.last.naturalWidth * clip.last.naturalHeight * pageCount <= 18_000_000)
     if (!resident)
       for (const [n, page] of clip.pages) {
         if (n !== current && n !== next && page !== clip.last) {
@@ -507,6 +550,7 @@ export function renderer(canvas, getURL, makePatterns) {
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
     gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
     if (!p.black) prepare(p.surfaces)
+    if (receiver && !p.black && !p.grid) planClips(p, scene, output, editing)
     let slot = 0
     if (!p.black)
       for (let i = 0; i < p.surfaces.length; i++) {
@@ -615,9 +659,7 @@ export function renderer(canvas, getURL, makePatterns) {
     let playing = 0
     for (const [file, clip] of clips) {
       if (!clip.used || clip.native) {
-        for (const image of clip.pages.values()) if (image.texture) gl.deleteTexture(image.texture)
-        clip.pages.clear()
-        clip.last = null
+        release(clip)
         if (!clip.used) clips.delete(file)
       } else if (clip.last) playing++
       clip.used = false

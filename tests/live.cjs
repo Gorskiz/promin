@@ -294,6 +294,94 @@ const send = (endpoint, data) =>
         return px[c] > 170 && px[2 - c] < 45
       }, channel)
     }
+    // Ten distinct looping videos must not upload every page on every pass.
+    const loop = require('node:child_process').execFileSync('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=96x160:r=30:d=6',
+      '-an',
+      '-c:v',
+      'libvpx',
+      '-f',
+      'webm',
+      'pipe:1',
+    ])
+    const videos = await Promise.all(
+      Array.from({ length: 10 }, async () =>
+        (await fetch(url + 'upload/webm', { method: 'POST', body: loop })).json(),
+      ),
+    )
+    const media = (await (await fetch(url + 'state')).json()).media
+    const replay = await receiver.evaluate(
+      async ({ videos, media }) => {
+        const { renderer, defaults } = await import('/live/engine.js')
+        const c = document.createElement('canvas')
+        const draw = renderer(
+          c,
+          (file) => media + '/' + file,
+          () => () => new Map(),
+        )
+        const p = defaults()
+        p.surfaces = videos.map((source, i) => {
+          const x = (i % 5) * 0.2,
+            y = Math.floor(i / 5) * 0.5,
+            id = String(i)
+          p.scenes[0].layers[id] = { source, fit: 'Stretch' }
+          return {
+            id,
+            points: [
+              [x, y],
+              [x + 0.19, y],
+              [x + 0.19, y + 0.48],
+              [x, y + 0.48],
+            ],
+          }
+        })
+        const gl = c.getContext('webgl')
+        let uploads = 0
+        const put = gl.texImage2D.bind(gl)
+        gl.texImage2D = (...args) => {
+          uploads++
+          put(...args)
+        }
+        const step = (t) => draw(p, p.start + t, 1)
+        const start = performance.now()
+        while (step(0) !== 10 && performance.now() - start < 12000)
+          await new Promise((r) => setTimeout(r, 60))
+        const playing = step(0)
+        for (let t = 0; t < 6000; t += 500) {
+          step(t)
+          await new Promise((r) => setTimeout(r, 75))
+          step(t)
+        }
+        const sample = (time) => {
+          step(time)
+          return videos.map((_, i) => {
+            const x = (i % 5) * 256,
+              y = i < 5 ? 360 : 0
+            const pixels = new Uint8Array(128 * 256 * 4)
+            gl.readPixels(x + 50, y + 48, 128, 256, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+            return pixels
+          })
+        }
+        const first = sample(6100),
+          second = sample(10700)
+        const moving = first.filter((a, i) =>
+          a.some((value, j) => Math.abs(value - second[i][j]) > 40),
+        ).length
+        const warm = uploads
+        for (let t = 6000; t < 12000; t += 100) step(t)
+        return { moving, playing, warm, repeat: uploads - warm }
+      },
+      { videos, media },
+    )
+    assert.equal(replay.playing, 10)
+    assert.equal(replay.moving, 10)
+    assert.equal(replay.warm, 20)
+    assert.equal(replay.repeat, 0)
     status()
     await click('deploy')
     await page.getByRole('button', { name: 'Stop' }).click()
