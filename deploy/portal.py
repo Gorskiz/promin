@@ -16,7 +16,10 @@ def radio(data):
         client.shutdown(socket.SHUT_WR)
         with client.makefile("rb") as stream:
             result = json.loads(stream.readline(262144))
-    return {key: result[key] for key in ("error", "nearby", "connected", "address") if key in result}
+    public = {key: result[key] for key in ("error", "nearby", "connected", "address") if key in result}
+    if Path("/run/promin-hotspot/sharing").exists():
+        public["permanent"] = True
+    return public
 
 
 class Handler(BaseHTTPRequestHandler):

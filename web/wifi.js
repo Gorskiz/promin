@@ -149,7 +149,17 @@ export async function setupWifi(dialog, request) {
     async function setupCard(op = 'card') {
       body.inert = true
       try {
-        const card = await request('network', { action: op })
+        let card = await request('network', { action: op })
+        if (['permanent-hotspot', 'automatic-hotspot'].includes(op)) {
+          for (
+            let i = 0;
+            i < 8 && !card.error && (card.state === 'permanent') !== card.permanent;
+            i++
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+            card = await request('network', { action: 'card' })
+          }
+        }
         if (card.error) throw Error(card.error)
         if (!box.isConnected || !panel.open) return
         body.replaceChildren()
@@ -160,7 +170,14 @@ export async function setupWifi(dialog, request) {
               ? 'Test ended. Automatic offline setup stays enabled.'
               : '',
         )
-        add(body, 'h3', 'Offline setup')
+        if (card.state === 'conflict')
+          message(
+            'Another connection uses the hotspot subnet. Change the uplink to start the hotspot.',
+            true,
+          )
+        else if (card.state === 'unavailable' || (card.permanent && card.state !== 'permanent'))
+          message('Hotspot is not ready. Refresh status or check the board.', true)
+        add(body, 'h3', card.permanent ? 'Permanent hotspot' : 'Offline setup')
         add(
           body,
           'p',
@@ -175,19 +192,48 @@ export async function setupWifi(dialog, request) {
           add(details, 'dt', label)
           add(details, 'dd', value).style.overflowWrap = 'anywhere'
         }
-        add(
-          body,
-          'p',
-          'Power on without Ethernet. If no saved Wi-Fi connects, wait about 30 seconds. Join the hotspot, stay connected without internet and open the address above in Safari.',
-        )
-        add(
-          body,
-          'p',
-          'Choose the venue Wi-Fi and enter its password. Once connected, switch your phone to that network and reopen this controller.',
-        )
+        if (card.permanent) {
+          add(
+            body,
+            'p',
+            'Keep Chromecast and your phone on this hotspot. Use the address above to connect the board to venue Wi-Fi, or plug in Ethernet for internet.',
+          )
+          const target = new URL(location.href)
+          target.hostname = new URL(card.url).hostname
+          target.hash = ''
+          add(body, 'a', 'Local controller ↗', 'primary').href = target.href
+          add(
+            body,
+            'p',
+            'Bookmark this link while connected to the hotspot. Only open it on your own Promin network.',
+          )
+        } else {
+          add(
+            body,
+            'p',
+            'Without Ethernet or saved Wi-Fi, setup starts after 30 seconds. Join the hotspot and open the address above to connect the board to venue Wi-Fi.',
+          )
+          add(
+            body,
+            'p',
+            'Permanent mode keeps the hotspot on and shares internet with your Chromecast and phone.',
+          )
+        }
         const buttons = add(body, 'div', null, 'row')
-        action(buttons, 'Test for 5 min', () => setupCard('start-hotspot'))
-        action(buttons, 'End test', () => setupCard('stop-hotspot'))
+        action(
+          buttons,
+          card.permanent ? 'Use automatic setup' : 'Keep hotspot on',
+          () => {
+            if (confirm('Changing mode restarts the hotspot and may interrupt casting. Continue?'))
+              setupCard(card.permanent ? 'automatic-hotspot' : 'permanent-hotspot')
+          },
+          'primary',
+        )
+        if (!card.permanent) {
+          action(buttons, 'Test for 5 min', () => setupCard('start-hotspot'))
+          action(buttons, 'End test', () => setupCard('stop-hotspot'))
+        }
+        action(buttons, 'Refresh status', () => setupCard())
         action(buttons, 'Hide card', () => {
           message('')
           render()

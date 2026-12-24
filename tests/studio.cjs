@@ -71,6 +71,7 @@ const errors = []
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
     // Simulate a phone switching from the LAN controller to its private URL.
     let trusted = false
+    let permanent = false
     const actions = []
     await page.route('**/network', async (route) => {
       if (route.request().method() === 'GET') {
@@ -78,14 +79,22 @@ const errors = []
       }
       const body = route.request().postDataJSON()
       actions.push(body.action)
-        if (['card', 'start-hotspot', 'stop-hotspot'].includes(body.action)) {
-          return route.fulfill({
-            json: { ssid: 'Promin Setup TEST', password: 'dummy-secret', url: 'http://192.168.77.1/' },
-          })
-        }
+      if (body.action === 'permanent-hotspot') permanent = true
+      if (body.action === 'automatic-hotspot') permanent = false
+      if (body.action === 'card' || body.action.endsWith('-hotspot')) {
+        return route.fulfill({
+          json: {
+            ssid: 'Promin Setup TEST',
+            password: 'dummy-secret',
+            url: 'http://192.168.77.1/',
+            permanent,
+            state: permanent ? 'permanent' : 'standby',
+          },
+        })
+      }
       return route.fulfill({
         json: {
-            hotspot: true,
+          hotspot: true,
           nearby: [{ ssid: 'Studio guest', signal: -55, kind: 'Personal', band: '5 GHz' }],
           saved: body.action === 'save' ? [body.ssid] : [],
         },
@@ -111,9 +120,25 @@ const errors = []
     await page.getByText(/Requested a five-minute test/).waitFor()
     await click('End test')
     await page.getByText(/Test ended/).waitFor()
+    page.once('dialog', (d) => d.accept())
+    await click('Keep hotspot on')
+    await page.getByText('Permanent hotspot').waitFor()
+    assert.equal(
+      new URL(await page.locator('.wifi a').getAttribute('href')).hostname,
+      '192.168.77.1',
+    )
+    page.once('dialog', (d) => d.accept())
+    await click('Use automatic setup')
+    await page.getByText('Keep hotspot on').waitFor()
     await click('Hide card')
     assert.equal(await page.getByText('dummy-secret').count(), 0)
-    assert.deepEqual(actions.slice(2), ['card', 'start-hotspot', 'stop-hotspot'])
+    assert.deepEqual(actions.slice(2), [
+      'card',
+      'start-hotspot',
+      'stop-hotspot',
+      'permanent-hotspot',
+      'automatic-hotspot',
+    ])
     await click('Close')
     await click('Output ↗')
     await click('Prepare clip')

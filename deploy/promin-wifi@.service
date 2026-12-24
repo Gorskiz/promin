@@ -4,6 +4,8 @@ After=wpa_supplicant@wlan0.service
 
 [Service]
 User=promin-radio
+StateDirectory=promin-radio
+StateDirectoryMode=0700
 RuntimeDirectory=promin-radio
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes

@@ -5,11 +5,37 @@ from pathlib import Path
 import re
 import time
 import traceback
+from urllib.parse import urlsplit
 
 import pychromecast
 
 DATA = Path(os.environ.get("PROMIN_DATA", "promin-data"))
 DEFAULT = "CC1AD845"
+HOTSPOT = Path("/run/promin-hotspot/status")
+
+
+def permanent():
+    try:
+        return HOTSPOT.read_text() == "permanent"
+    except OSError:
+        return False
+
+
+def receiver_base(base, host, sharing):
+    if sharing and host and host.startswith("192.168.77."):
+        url = urlsplit(base)
+        port = f":{url.port}" if url.port else ""
+        return url._replace(netloc="192.168.77.1" + port).geturl()
+    return base
+
+
+def disconnect(device):
+    # Discovery returns lazy clients. disconnect() also joins the worker,
+    # which raises if the receiver has never been played.
+    if device.socket_client.is_alive():
+        device.disconnect()
+    else:
+        device.socket_client.disconnect()
 
 
 def media_base():
@@ -180,32 +206,51 @@ def main():
     previous = {d["id"]: d for d in load("cast.json").get("devices", []) if d.get("active")}
     while True:
         base = media_base()
+        sharing = permanent()
         hosts = os.getenv("PROMIN_CAST_HOSTS", "")
         found, browser = pychromecast.get_chromecasts(timeout=4, known_hosts=hosts.split(",") if hosts else None)
         for device in found:
             uid = str(device.uuid)
             if uid not in devices:
-                devices[uid] = Output(device, base, 0)
+                devices[uid] = Output(device, receiver_base(base, device.cast_info.host, sharing), 0)
                 prior = previous.pop(uid, None)
                 if prior and prior.get("file"):
                     out = devices[uid]
+                    device.start()
                     out.index = prior["output"]
-                    out.expected = base + prior["file"]
+                    out.expected = out.base + prior["file"]
                     out.paused = prior.get("paused", False)
                     out.active = True
                     out.sent = time.monotonic()
             else:
-                device.disconnect()
+                disconnect(device)
         try:
             while True:
-                if media_base() != base:
-                    # Addresses from the previous venue may now refer to
-                    # unrelated receivers. Rediscover and require Play.
-                    for out in devices.values():
-                        out.device.disconnect()
-                    devices.clear()
+                current = media_base()
+                enabled = permanent()
+                if current != base or enabled != sharing:
+                    # Keep an active local show through an uplink change.
+                    for uid, out in list(devices.items()):
+                        if not out.active or receiver_base(current, out.device.cast_info.host, enabled) != out.base:
+                            disconnect(devices.pop(uid).device)
                     previous.clear()
                     break
+                # Discovery stays live after the initial scan. A receiver may
+                # boot well after the board or join its hotspot mid-session.
+                for info in list(browser.devices.values()):
+                    uid = str(info.uuid)
+                    if not info.services or not info.host:
+                        continue
+                    old = devices.get(uid)
+                    if old and old.device.cast_info.host == info.host:
+                        continue
+                    try:
+                        device = pychromecast.get_chromecast_from_cast_info(info, browser.zc, timeout=4)
+                    except pychromecast.ChromecastConnectionError:
+                        continue
+                    if old:
+                        disconnect(old.device)
+                    devices[uid] = Output(device, receiver_base(base, info.host, sharing), 0)
                 room = load("room.json")
                 cmd = load("request.json")
                 if cmd.get("nonce") != nonce:
@@ -213,7 +258,7 @@ def main():
                     if cmd["action"] == "scan":
                         for uid in list(devices):
                             if not devices[uid].active:
-                                devices.pop(uid).device.disconnect()
+                                disconnect(devices.pop(uid).device)
                         break
                     for uid in cmd.get("devices", []):
                         if uid in devices:
@@ -233,7 +278,8 @@ def main():
                 publish("cast.json", {"updated": int(time.time()*1000), "devices": [
                     {"id": uid, "name": out.device.name, "state": out.note, "active": out.active,
                      "output": out.index, "position": out.media.status.current_time,
-                     "file": out.expected.removeprefix(base), "paused": out.paused}
+                     "file": out.expected.removeprefix(out.base), "paused": out.paused,
+                     "hotspot": sharing and (out.device.cast_info.host or "").startswith("192.168.77.")}
                     for uid, out in devices.items()]})
                 time.sleep(.6)
         finally:
