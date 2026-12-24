@@ -188,7 +188,20 @@ export function renderer(canvas, getURL, receiver = false) {
       gl.FRAGMENT_SHADER,
       `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
  uniform bool multiply;
- void main(){vec4 c=texture2D(img,v);vec4 f=smoothstep(vec4(0.),max(edges,vec4(.0001)),vec4(v,1.-v));float a=c.a*opacity*f.x*f.y*f.z*f.w;gl_FragColor=vec4(multiply?c.rgb*a:c.rgb,a);}`,
+ uniform vec2 picture;
+ void main(){
+   vec4 c=texture2D(img,v);
+   // Lift midtones without brightening the near-black pattern background.
+   // Scale all channels together so highlights retain their hue.
+   float peak=max(c.r,max(c.g,c.b));
+   float gain=mix(1.,picture.x,smoothstep(.05,.12,peak));
+   c.rgb*=gain/(1.+(gain-1.)*peak);
+   float gray=dot(c.rgb,vec3(.2126,.7152,.0722));
+   c.rgb=clamp(mix(vec3(gray),c.rgb,picture.y),0.,1.);
+   vec4 f=smoothstep(vec4(0.),max(edges,vec4(.0001)),vec4(v,1.-v));
+   float a=c.a*opacity*f.x*f.y*f.z*f.w;
+   gl_FragColor=vec4(multiply?c.rgb*a:c.rgb,a);
+ }`,
     ],
   ]) {
     const shader = gl.createShader(type)
@@ -200,6 +213,7 @@ export function renderer(canvas, getURL, receiver = false) {
   gl.linkProgram(pg)
   if (!gl.getProgramParameter(pg, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(pg))
   gl.useProgram(pg)
+  const picture = gl.getUniformLocation(pg, 'picture')
   gl.enable(gl.BLEND)
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
   for (const [name, size, offset] of [
@@ -308,6 +322,9 @@ export function renderer(canvas, getURL, receiver = false) {
   return function draw(p, time, output = 0, level = 0, editing = false) {
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
+    // Keep the original 0–100% fade separate from the RGB boost above 100%.
+    const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
+    gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
     const scene = p.scenes[p.active],
       used = new Set(),
       elapsed = Math.max(0, (time - p.start) / 1000)
@@ -370,7 +387,7 @@ export function renderer(canvas, getURL, receiver = false) {
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW)
         gl.uniform1f(
           gl.getUniformLocation(pg, 'opacity'),
-          (b.opacity ?? 1) * (b.react ? 0.25 + 0.75 * level : 1) * (p.intensity ?? 1),
+          (b.opacity ?? 1) * (b.react ? 0.25 + 0.75 * level : 1) * Math.min(1, brightness),
         )
         gl.uniform4fv(gl.getUniformLocation(pg, 'edges'), [
           s.left || 0,

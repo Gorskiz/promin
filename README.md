@@ -16,6 +16,12 @@ Anyone with the studio URL can control the show and upload files. Use a trusted 
 4. **Perform.** Use Go, Previous, Blackout or Restore. The playlist advances on the server even after the browser closes. Each scene also accepts a one-time local start time. Schedule changes require accurate system clocks. Reload after a save conflict. Export the local layout first if needed.
 5. **Output.** Choose the projector number. A surface assigned to zero appears on every output. Assign other surfaces to individual outputs and use edge fades where images overlap.
 
+### Brightness and color
+
+Open **Perform → Picture** while watching the projection. **Original** sets both sliders to 100%. **Vivid** sets master brightness to 200% and saturation to 125%. Below 100%, master brightness fades the picture. Above 100%, it lifts dim and midrange colors while keeping black and white fixed. This changes the signal sent to the projector. The projector still sets the maximum light output.
+
+Both sliders preview live on Chromecast and save when released. Picture settings affect every scene and output in the room. Rebuild recorded clips after changing them.
+
 ### Live browser output
 
 Open the HDMI window, move it to the projector and click for fullscreen. The window follows saved edits. Keep it running for live countdowns, responsive effects and immediate scene changes. Multiple outputs use server time but are not frame-locked.
