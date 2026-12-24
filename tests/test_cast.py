@@ -16,17 +16,22 @@ class Transport(TestCase):
         self.status = media.status
         self.status.content_id = "http://host/1.mp4"
         self.status.player_state = "PLAYING"
-        media.play_media.reset_mock()
+        media.send_message.reset_mock()
         self.media = media
         with patch("deploy.cast.select", return_value="1.mp4"):
             self.out.tick({})
 
     def test_request_repeat_then_reload_finished_clip(self):
-        self.assertEqual(self.media.send_message.call_args.args[0]["repeatMode"], "REPEAT_SINGLE")
+        self.out.play('1.mp4')
+        queue = self.media.send_message.call_args.args[0]
+        self.assertEqual(queue['type'], 'QUEUE_LOAD')
+        self.assertEqual(queue['repeatMode'], 'REPEAT_ALL')
+        self.media.send_message.reset_mock()
+        self.out.owned = True
         self.status.player_state = "IDLE"
         self.status.idle_reason = "FINISHED"
         self.out.tick({})
-        self.media.play_media.assert_called_once()
+        self.media.send_message.assert_called_once()
 
     def test_release_on_external_change(self):
         self.status.content_id = "another movie"
@@ -34,23 +39,73 @@ class Transport(TestCase):
         self.assertFalse(self.out.active)
         self.out.command("release", {})
         self.media.stop.assert_not_called()
-        self.media.play_media.assert_not_called()
+        self.media.send_message.assert_not_called()
 
     def test_pause_survives_finished_notification(self):
         self.out.command("pause", {})
+        self.out.tick({})
+        self.media.pause.assert_called_once()
         self.status.player_state = "IDLE"
         self.status.idle_reason = "FINISHED"
         self.out.tick({})
-        self.media.play_media.assert_not_called()
+        self.media.send_message.assert_not_called()
+
+    def test_pause_waits_for_playback_after_a_loop(self):
+        self.status.player_state = "IDLE"
+        self.status.idle_reason = "FINISHED"
+        self.out.command("pause", {})
+        self.out.tick({})
+        self.media.send_message.assert_called_once()
+        self.status.player_state = "BUFFERING"
+        self.out.tick({})
+        self.media.pause.assert_not_called()
+        self.status.player_state = "PLAYING"
+        self.out.tick({})
+        self.media.pause.assert_called_once()
 
     def test_unprepared_scene_holds_and_blackout_switches(self):
         self.out.tick({})
-        self.media.play_media.assert_not_called()
+        self.media.send_message.assert_not_called()
         self.out.tick({"black": True})
-        self.assertEqual(self.media.play_media.call_args.args[0], "http://host/black.mp4")
+        self.assertEqual(self.media.send_message.call_args.args[0]['items'][0]['media']['contentId'], "http://host/black.mp4")
 
     def test_different_app_ends_control(self):
         self.device.app_id = "OTHER"
         self.out.tick({})
         self.assertFalse(self.out.active)
-        self.media.play_media.assert_not_called()
+        self.media.send_message.assert_not_called()
+
+    def request_handoff(self):
+        self.device.app_id = "OTHER"
+        self.device.wait = Mock()
+        self.device.socket_client = Mock()
+        with patch("deploy.cast.select", return_value="2.mp4"):
+            self.out.command("play", {})
+        self.device.socket_client.receiver_controller.launch_app.assert_called_once_with(DEFAULT)
+        self.media.send_message.assert_not_called()
+
+    def test_slow_receiver_switch_only_loads_after_confirmation(self):
+        self.request_handoff()
+        self.device.app_id = None
+        self.out.sent -= 10
+        self.out.tick({})
+        self.media.send_message.assert_not_called()
+        self.device.app_id = DEFAULT
+        self.out.tick({})
+        self.media.send_message.assert_called_once()
+        self.assertEqual(self.media.send_message.call_args.args[0]['items'][0]['media']['contentId'], "http://host/2.mp4")
+
+    def test_release_during_handoff_cancels_pending_load(self):
+        self.request_handoff()
+        self.out.command("release", {})
+        self.device.app_id = DEFAULT
+        self.out.tick({})
+        self.media.send_message.assert_not_called()
+        self.media.stop.assert_not_called()
+
+    def test_launch_timeout_does_not_send_media(self):
+        self.request_handoff()
+        self.out.sent -= 26
+        self.out.tick({})
+        self.assertFalse(self.out.active)
+        self.media.send_message.assert_not_called()
