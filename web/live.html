@@ -17,7 +17,7 @@
   </style>
   <canvas></canvas>
   <script type="module">
-    import { renderer } from '../engine.js'
+    import { clipAreas, renderer } from '../engine.js'
     import { patterns } from '../patterns.js'
     const canvas = document.querySelector('canvas')
     let media,
@@ -42,6 +42,17 @@
       if (state.project) {
         media = state.media
         output = state.output
+        // Avoid spending the first two measurement windows below 30 fps
+        // when launching a wall of independent videos on older receivers.
+        if (
+          !project &&
+          !state.project.grid &&
+          !state.project.black &&
+          clipAreas(state.project, output).size >= 8
+        ) {
+          canvas.width = 768
+          canvas.height = 432
+        }
         project = state.project
         preview = state.preview
       }
@@ -58,6 +69,8 @@
         canvas.width = widths[widths.indexOf(canvas.width) + 1]
         canvas.height = (canvas.width * 9) / 16
         resize = false
+        windowStart = 0
+        windowFrames = 0
       }
       playing = draw(project, Date.now() + offset, output, level, preview !== 0, clock)
       lastPreview = Math.max(lastPreview, preview)
@@ -69,11 +82,15 @@
       const t = performance.now()
       const fps = Math.round((1000 * frames) / (t - start))
       // Use several seconds of frame counts, not rounded one-second samples.
-      if (!windowStart) windowStart = t
+      // Ignore the initial uploads while short loops warm their caches.
+      if (playing && t < 10500) {
+        windowStart = 0
+        windowFrames = 0
+      } else if (!windowStart) windowStart = t
       else if (canvas.width > widths[widths.length - 1]) {
         windowFrames += frames
         const duration = t - windowStart
-        if (duration >= 2900) {
+        if (duration >= 4900) {
           resize = windowFrames > 0 && (1000 * windowFrames) / duration < 29.5
           windowStart = t
           windowFrames = 0

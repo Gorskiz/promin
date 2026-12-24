@@ -341,10 +341,14 @@ const send = (endpoint, data) =>
           }
         })
         const gl = c.getContext('webgl')
-        let uploads = 0
+        let uploads = 0,
+          detailed = 0
         const put = gl.texImage2D.bind(gl)
         gl.texImage2D = (...args) => {
           uploads++
+          // Ten equal areas should each get 128px on the long edge,
+          // packed into 12 × 10 frames per 16-bit JPEG texture.
+          if (args[4] === gl.UNSIGNED_SHORT_5_6_5 && args[5].naturalHeight === 1280) detailed++
           put(...args)
         }
         const step = (t) => draw(p, p.start + t, 1)
@@ -374,7 +378,20 @@ const send = (endpoint, data) =>
         ).length
         const warm = uploads
         for (let t = 6000; t < 12000; t += 100) step(t)
-        return { moving, playing, warm, repeat: uploads - warm }
+        // A translucent second surface must restore blending after an opaque one.
+        p.scenes[0].layers['1'].opacity = 0.5
+        const faded = sample(6100)[1]
+        const bright = first[1].findIndex((v, i) => i % 4 !== 3 && v > 200)
+        const fades = bright >= 0 && Math.abs(faded[bright] - first[1][bright] / 2) <= 2
+        return {
+          moving,
+          playing,
+          warm,
+          detailed,
+          fades,
+          error: gl.getError(),
+          repeat: uploads - warm,
+        }
       },
       { videos, media },
     )
@@ -382,6 +399,9 @@ const send = (endpoint, data) =>
     assert.equal(replay.moving, 10)
     assert.equal(replay.warm, 20)
     assert.equal(replay.repeat, 0)
+    assert.equal(replay.error, 0)
+    assert.equal(replay.detailed, 20)
+    assert.equal(replay.fades, true)
     status()
     await click('deploy')
     await page.getByRole('button', { name: 'Stop' }).click()
