@@ -1,0 +1,20 @@
+[Unit]
+Description=Promin Chromecast transport
+After=promin.service
+PartOf=promin.service
+StartLimitIntervalSec=0
+
+[Service]
+User=promin
+WorkingDirectory=/var/lib/promin
+Environment=PROMIN_DATA=/var/lib/promin
+EnvironmentFile=-/etc/default/promin
+ExecStartPre=/bin/sleep 2
+ExecStart=/opt/promin/venv/bin/python /opt/promin/cast.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/promin
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
