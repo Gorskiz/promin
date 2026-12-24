@@ -46,7 +46,7 @@
       requestAnimationFrame(frame)
       if (!project || t - last < 30) return
       last = t
-      draw(project, Date.now() + offset, output, level)
+      draw(project, Date.now() + offset, output, level, preview !== 0)
       lastPreview = Math.max(lastPreview, preview)
       frames++
     }

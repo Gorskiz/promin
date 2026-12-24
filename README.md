@@ -26,7 +26,9 @@ Open the HDMI window, move it to the projector and click for fullscreen. The win
 2. Wait for **Live** and the frame rate. In **Map**, turn on **Grid** and drag a numbered corner while watching the projection. Lift to save the edit. Undo reverses one drag. **Realign room** also previews live. Close it to cancel or apply the correction to every scene.
 3. Turn off Grid and adjust effects or change scenes. The receiver keeps drawing when the phone closes. Tap the live frame rate, select the receiver and press **Stop** to end the session. If the receiver changes networks or stops reporting frames, rescan and cast again.
 
-The Chromecast runs a continuous page, so there is no video queue or recurring player overlay. A launch screen can appear once. The board streams edits to a temporary receiver address tied to that device's IP. It sends the active scene and read-only media access. Keep the controller link private. The receiver maps at 1280 × 720 with 640 × 360 source textures to reduce load. Frame rate and media decoding depend on the device and scene.
+The Chromecast runs a continuous page, so there is no video queue or recurring player overlay. A launch screen can appear once. The board streams edits to a temporary receiver address tied to that device's IP. It sends the active scene and read-only media access. Keep the controller link private.
+
+The receiver maps at 1280 × 720 with 640 × 360 source textures. Aurora and Orbit use fewer, thicker lines on Cast. During a drag, Promin can reuse the last pattern while updating the corner positions every frame. Grid is the lightest option for aligning surfaces. Frame rate and media decoding depend on the device and scene.
 
 For audio-reactive layers, send OSC levels to the board or use **Share microphone level** from a controller on HTTPS or localhost. Keep that controller open while using its microphone. During a live Cast session the controller shares a numeric level with the board. Audio stays on the controller.
 

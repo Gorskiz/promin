@@ -39,6 +39,14 @@ const send = (endpoint, data) =>
       isMobile: true,
     })
     const receiver = await browser.newPage()
+    await receiver.addInitScript(() => {
+      window.uploads = 0
+      const upload = WebGLRenderingContext.prototype.texImage2D
+      WebGLRenderingContext.prototype.texImage2D = function (...args) {
+        window.uploads++
+        return upload.apply(this, args)
+      }
+    })
     const errors = []
     for (const tab of [page, receiver]) {
       tab.setDefaultTimeout(8000)
@@ -119,6 +127,10 @@ const send = (endpoint, data) =>
     await lit(false)
     await click('black')
     await lit(true)
+    assert.equal(await receiver.evaluate(() => window.uploads), 1, 'reuse the grid while mapping')
+    await click('map')
+    await click('grid')
+    await receiver.waitForFunction(() => window.uploads > 3)
     await click('deploy')
     await page.getByRole('button', { name: 'Stop' }).click()
     await page.getByText('Command sent').waitFor()
