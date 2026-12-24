@@ -50,7 +50,8 @@ class Output:
         self.sent = self.poll = self.retries = 0
         self.note = "Available"
         self.owned = False
-        self.repeat = False
+        self.pending = None
+        self.transport = None
 
     @property
     def media(self):
@@ -59,9 +60,16 @@ class Output:
     def play(self, name):
         self.expected = self.base + name
         self.sent = time.monotonic()
-        self.owned = self.repeat = False
+        self.owned = False
         self.note = "Loading"
-        self.media.play_media(self.expected, "video/mp4", title="Promin", stream_type="BUFFERED")
+        # A plain LOAD followed by QUEUE_UPDATE still ends the session on
+        # older receivers. Give the receiver a repeating queue up front.
+        media = {"contentId": self.expected, "contentType": "video/mp4",
+                 "streamType": "BUFFERED", "metadata": {"metadataType": 0, "title": "Promin"}}
+        self.media.send_message({
+            "type": "QUEUE_LOAD", "repeatMode": "REPEAT_ALL", "startIndex": 0,
+            "items": [{"media": media, "autoplay": True, "preloadTime": 2}],
+        }, inc_session_id=True)
 
     def command(self, action, room):
         if action == "play":
@@ -72,25 +80,44 @@ class Output:
             self.device.wait(timeout=8)
             self.active = True
             self.paused = False
+            self.transport = None
             self.retries = 0
+            self.pending = None
+            # Other Cast apps can accept media commands meant for the default
+            # receiver. Only an explicit Play may replace the foreground app.
+            if self.device.app_id != DEFAULT:
+                self.owned = False
+                self.expected = ""
+                self.pending = name
+                self.sent = time.monotonic()
+                self.note = "Opening receiver"
+                self.device.socket_client.receiver_controller.launch_app(DEFAULT)
+                return
             self.play(name)
         elif action == "release":
+            self.pending = None
             self.active = False
             self.note = "Released"
             if self.owned and self.media.status.content_id == self.expected:
                 self.media.stop()
-        elif self.active and self.owned and self.media.status.content_id == self.expected:
-            if action == "pause":
-                self.paused = True
-                self.media.pause()
-            elif action == "resume":
-                self.paused = False
-                self.media.play()
+        elif self.active and action in ("pause", "resume"):
+            self.paused = action == "pause"
+            self.transport = action
 
     def tick(self, room):
         if not self.active:
             return
         t = time.monotonic()
+        if self.pending:
+            if t - self.sent > 25:
+                self.active = False
+                self.pending = None
+                self.note = "Receiver did not switch apps"
+            elif self.device.app_id == DEFAULT:
+                name = self.pending
+                self.pending = None
+                self.play(name)
+            return
         status = self.media.status
         if self.device.app_id is None:
             self.note = "Reconnecting"
@@ -107,15 +134,17 @@ class Output:
             self.owned = True
             self.retries = 0
             self.note = status.player_state.title()
-            if not self.repeat and status.player_state == "PLAYING":
-                self.repeat = True
-                self.media.send_message({"type": "QUEUE_UPDATE", "repeatMode": "REPEAT_SINGLE",
-                                         "mediaSessionId": status.media_session_id}, inc_session_id=True)
+            if self.transport and status.player_state != "BUFFERING":
+                if self.transport == "pause" and status.player_state == "PLAYING":
+                    self.media.pause()
+                elif self.transport == "resume" and status.player_state == "PAUSED":
+                    self.media.play()
+                self.transport = None
         elif self.owned and status.content_id and status.content_id != self.expected:
             self.active = False
             self.note = "Another source took over"
             return
-        elif self.owned and status.idle_reason == "FINISHED" and not self.paused:
+        elif self.owned and status.idle_reason == "FINISHED" and (not self.paused or self.transport):
             self.play(self.expected.removeprefix(self.base))
             return
         elif t - self.sent > 18:
@@ -133,6 +162,7 @@ class Output:
             self.note = "Holding previous clip · prepare scene"
         elif self.base + name != self.expected and (not self.paused or room.get("black")):
             self.paused = False
+            self.transport = None
             self.play(name)
 
 
