@@ -15,6 +15,30 @@ import time
 CONTROL = "/run/promin-wpa/wlan0"
 CARD = Path("/etc/promin-hotspot-card.json")
 TEST = Path("/run/promin-radio/test-hotspot")
+PERMANENT = Path("/var/lib/promin-radio/permanent")
+HOTSPOT_STATUS = Path("/run/promin-hotspot/status")
+
+
+def hotspot(action):
+    if not CARD.exists():
+        raise WifiError("Offline setup is not installed on this board.")
+    if action == "start-hotspot":
+        TEST.touch()
+    elif action == "stop-hotspot":
+        TEST.unlink(missing_ok=True)
+    elif action in ("permanent-hotspot", "automatic-hotspot"):
+        TEST.unlink(missing_ok=True)
+        if action == "permanent-hotspot":
+            PERMANENT.touch()
+        else:
+            PERMANENT.unlink(missing_ok=True)
+    card = json.loads(CARD.read_text())
+    card["permanent"] = PERMANENT.exists()
+    try:
+        card["state"] = HOTSPOT_STATUS.read_text()
+    except FileNotFoundError:
+        card["state"] = "unavailable"
+    return card
 
 
 class WifiError(Exception):
@@ -114,14 +138,8 @@ class Station:
 
     def apply(self, data):
         action = data.get("action")
-        if action in ("card", "start-hotspot", "stop-hotspot"):
-            if not CARD.exists():
-                raise WifiError("Offline setup is not installed on this board.")
-            if action == "start-hotspot":
-                TEST.touch()
-            elif action == "stop-hotspot":
-                TEST.unlink(missing_ok=True)
-            return json.loads(CARD.read_text())
+        if action in ("card", "start-hotspot", "stop-hotspot", "permanent-hotspot", "automatic-hotspot"):
+            return hotspot(action)
         if action == "scan":
             self.send("SCAN")
             time.sleep(3)

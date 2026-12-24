@@ -1,4 +1,4 @@
-"""Manage a temporary AP alongside wlan0. Never change an uplink or its routes."""
+"""Run an automatic setup AP or a persistent show network alongside wlan0."""
 import ipaddress
 import json
 from pathlib import Path
@@ -10,6 +10,12 @@ import time
 NETWORK = ipaddress.IPv4Network("192.168.77.0/24")
 TEST = Path("/run/promin-radio/test-hotspot")
 DEVICE = Path("/sys/class/net/promin0")
+PERMANENT = Path("/var/lib/promin-radio/permanent")
+RUN = Path("/run/promin-hotspot")
+
+
+def sharing(action):
+    subprocess.run(["/usr/bin/python3", "-I", "/opt/promin/sharing.py", action], check=True)
 
 
 def links(rows):
@@ -33,12 +39,12 @@ class Policy:
         self.online = self.since = None
         self.active = False
 
-    def wanted(self, now, online, conflict, testing):
+    def wanted(self, now, online, conflict, testing, permanent=False):
         if online != self.online:
             self.online, self.since = online, now
         if conflict:
             self.active = False
-        elif testing:
+        elif permanent or testing:
             self.active = True
         elif now - self.since >= (20 if online else 30):
             self.active = not online
@@ -52,25 +58,33 @@ def testing():
         return False
 
 
-def start(children):
+def start(children, permanent=False):
     subprocess.run(["iw", "dev", "wlan0", "interface", "add", "promin0", "type", "__ap"], check=True)
     try:
-        serve(children)
+        (RUN / "owned").write_text((DEVICE / "ifindex").read_text())
+        serve(children, permanent)
     except Exception:
         stop(children)
         raise
 
 
-def serve(children):
+def serve(children, permanent):
+    ipv6 = Path("/proc/sys/net/ipv6/conf/promin0/disable_ipv6")
+    if ipv6.exists():
+        ipv6.write_text("1\n")
     subprocess.run(["ip", "addr", "add", "192.168.77.1/24", "dev", "promin0"], check=True)
     subprocess.run(["ip", "link", "set", "promin0", "up"], check=True)
-    children.append(subprocess.Popen(["hostapd", "/etc/promin-hotspot.conf"]))
+    options = ["--port=0", "--dhcp-option=3", "--dhcp-option=6", "--leasefile-ro"]
+    if permanent:
+        sharing("enable")
+        options = ["--no-hosts", "--domain-needed", "--bogus-priv", "--stop-dns-rebind",
+                   "--dhcp-leasefile=/run/promin-hotspot/leases"]
+    local = Path("/opt/promin/hostapd-k3b")
+    children.append(subprocess.Popen([str(local) if local.exists() else "hostapd", "/etc/promin-hotspot.conf"]))
     children.append(subprocess.Popen([
-        "dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--port=0",
+        "dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", *options,
         "--interface=promin0", "--except-interface=lo", "--bind-interfaces",
         "--dhcp-range=192.168.77.10,192.168.77.30,255.255.255.0,15m",
-        # No gateway or DNS. Keep internet traffic off the setup link.
-        "--dhcp-option=3", "--dhcp-option=6", "--leasefile-ro",
         "--pid-file=/run/promin-hotspot/dnsmasq.pid",
     ]))
     # Linux accepts connections to local IPs on other interfaces by default.
@@ -96,13 +110,13 @@ def stop(children):
             child.kill()
             child.wait()
     children.clear()
-    if DEVICE.exists():
-        subprocess.run(["iw", "dev", "promin0", "del"], check=True)
+    sharing("disable")
 
 
 def main():
     policy = Policy()
     children = []
+    mode = None
     stopping = False
 
     def shutdown(*_):
@@ -113,13 +127,24 @@ def main():
     try:
         while not stopping:
             rows = json.loads(subprocess.check_output(["ip", "-j", "-4", "addr"]))
-            wanted = policy.wanted(time.monotonic(), *links(rows), testing())
-            if wanted and not children:
-                start(children)
-            elif not wanted and children:
+            permanent = PERMANENT.exists()
+            online, conflict = links(rows)
+            wanted = policy.wanted(time.monotonic(), online, conflict, testing(), permanent)
+            if children and (not wanted or permanent != mode):
                 stop(children)
+                mode = None
+            if wanted and not children:
+                start(children, permanent)
+                mode = permanent
             if any(child.poll() is not None for child in children):
                 raise RuntimeError("Setup hotspot process exited")
+            state = "conflict" if conflict else ("permanent" if mode else "setup" if children else "standby")
+            status = RUN / "status"
+            if not status.exists() or status.read_text() != state:
+                temp = RUN / "status.tmp"
+                temp.write_text(state)
+                temp.chmod(0o644)
+                temp.replace(status)
             time.sleep(2)
     finally:
         if children:

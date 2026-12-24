@@ -1,11 +1,12 @@
 [Unit]
-Description=Promin offline Wi-Fi setup
+Description=Promin setup and permanent Wi-Fi
 Wants=promin-wifi.socket wpa_supplicant@wlan0.service
 After=promin-wifi.socket wpa_supplicant@wlan0.service
 StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/bin/python3 -I /opt/promin/hotspot.py
+ExecStopPost=/usr/bin/python3 -I /opt/promin/sharing.py disable
 Restart=always
 RestartSec=5
 ProtectSystem=strict

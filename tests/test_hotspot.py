@@ -1,11 +1,13 @@
 from http.client import HTTPConnection
 import json
+from pathlib import Path
+import tempfile
 import threading
 from unittest import TestCase
 from unittest.mock import patch
 
 from deploy.hotspot import Policy, links
-from deploy import portal
+from deploy import portal, sharing, wifi
 
 
 def link(name, address, up=True):
@@ -14,6 +16,46 @@ def link(name, address, up=True):
 
 
 class HotspotTests(TestCase):
+    def test_permanent_choice_is_saved_separately_from_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.multiple(wifi, PERMANENT=root / "permanent", CARD=root / "card",
+                                TEST=root / "test", HOTSPOT_STATUS=root / "status"):
+                wifi.CARD.write_text("{}")
+                wifi.HOTSPOT_STATUS.write_text("standby")
+                wifi.hotspot("start-hotspot")
+                self.assertTrue(wifi.TEST.exists())
+                wifi.hotspot("permanent-hotspot")
+                self.assertFalse(wifi.TEST.exists())
+                self.assertTrue(wifi.hotspot("card")["permanent"])
+                self.assertFalse(wifi.hotspot("automatic-hotspot")["permanent"])
+
+    @patch("deploy.sharing.subprocess.run")
+    def test_forwarding_rollback_preserves_preexisting_router(self, run):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.multiple(sharing, CONF=root, RUN=root):
+                interfaces = {"eth0": "1", "wlan0": "0", "promin0": "0", "tailscale0": "0"}
+                for name, state in interfaces.items():
+                    (root / name).mkdir()
+                    (root / name / "forwarding").write_text(state)
+                sharing.enable()
+                self.assertEqual((root / "sharing").read_text(), "wlan0")
+                self.assertEqual((root / "wlan0/forwarding").read_text().strip(), "1")
+                sharing.disable()
+                sharing.disable()
+                self.assertEqual(run.call_count, 2)
+                for name, state in interfaces.items():
+                    self.assertEqual((root / name / "forwarding").read_text().strip(), state)
+
+    def test_permanent_stays_on_across_uplink_transitions(self):
+        policy = Policy()
+        for now, online in [(0, True), (90, False), (140, True), (400, True)]:
+            self.assertTrue(policy.wanted(now, online, False, False, True))
+        self.assertFalse(policy.wanted(401, True, True, False, True))
+        self.assertTrue(policy.wanted(402, True, False, False, True))
+        self.assertFalse(policy.wanted(403, True, False, False, False))
+
     def test_only_local_uplinks_count(self):
         rows = [link("promin0", "192.168.77.1"), link("tailscale0", "100.64.1.5"),
                 link("eth0", "192.168.7.12", False)]
@@ -79,7 +121,8 @@ class PortalTests(TestCase):
 
     @patch("deploy.portal.radio")
     def test_reject_admin_and_foreign_requests(self, radio):
-        for action in ("card", "start-hotspot", "stop-hotspot", "save", "use", "forget", "status"):
+        for action in ("card", "start-hotspot", "stop-hotspot", "permanent-hotspot",
+                       "automatic-hotspot", "save", "use", "forget", "status"):
             self.assertEqual(self.request({"action": action})[0], 403)
         for headers in ({"Host": "elsewhere"}, {"Origin": "null"},
                         {"Origin": "http://example.org"}, {"Content-Type": "text/plain"}):

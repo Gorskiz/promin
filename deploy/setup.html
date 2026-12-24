@@ -97,7 +97,7 @@
     >Promin
   </header>
   <h1>Connect your board</h1>
-  <p>
+  <p id="instructions">
     Stay on this hotspot even if your phone reports no internet. Choose the same Wi-Fi your
     Chromecast uses.
   </p>
@@ -138,6 +138,7 @@
   <script>
     const $ = (id) => document.getElementById(id)
     const form = document.querySelector('form')
+    let permanent = false
     const list = $('list'),
       kind = $('kind'),
       pass = $('pass'),
@@ -165,7 +166,9 @@
       const join = data.action === 'join'
       message(
         join
-          ? 'Connecting… Allow 30 seconds. If the hotspot disappears, join the new Wi-Fi and open your Promin bookmark.'
+          ? permanent
+            ? 'Connecting the board… Stay on this hotspot. Allow 30 seconds.'
+            : 'Connecting… Allow 30 seconds. If the hotspot disappears, join the new Wi-Fi and open your Promin bookmark.'
           : 'Looking for Wi-Fi…',
       )
       try {
@@ -177,6 +180,11 @@
         })
         if (!response.ok) throw Error()
         const result = await response.json()
+        if (result.permanent) {
+          permanent = true
+          $('instructions').textContent =
+            'Keep your phone and Chromecast on this hotspot. Choose the Wi-Fi the board should use for internet access.'
+        }
         if (result.error) {
           message(
             result.error + (join ? ' Check the network and password, then try again.' : ''),
@@ -189,7 +197,9 @@
               data.ssid +
               ' at ' +
               result.address +
-              '. Join that network on your phone and reopen your Promin bookmark. The setup hotspot will close automatically.',
+              (permanent
+                ? '. Stay on this hotspot and open your local Promin bookmark.'
+                : '. Join that network on your phone and reopen your Promin bookmark. The setup hotspot will close automatically.'),
             'success',
           )
         } else {
