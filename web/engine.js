@@ -186,6 +186,25 @@ export function program(gl, vertex, fragment, attributes) {
   if (!gl.getProgramParameter(pg, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(pg))
   return pg
 }
+export function clipAreas(p, output) {
+  const scene = p.scenes[p.active]
+  const areas = new Map()
+  for (const s of p.surfaces) {
+    if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
+    const b = scene.layers[s.id],
+      file = b?.cast || b?.source
+    if (!/^\d+\.(mp4|webm)$/.test(file)) continue
+    let twiceArea = 0
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = s.points[i],
+        [a, b] = s.points[(i + 1) % 4]
+      twiceArea += x * b - y * a
+    }
+    areas.set(file, Math.max(areas.get(file) || 0, Math.abs(twiceArea)))
+  }
+  return areas
+}
+
 export function renderer(canvas, getURL, makePatterns) {
   const receiver = !!makePatterns
   canvas.width = W
@@ -281,32 +300,21 @@ export function renderer(canvas, getURL, makePatterns) {
   // surfaces shares the resolution of its largest visible projection.
   let planned, plannedOutput
   const sizes = new Map()
-  function planClips(p, scene, output, editing) {
+  function planClips(p, output, editing) {
     if (planned === p && plannedOutput === output) return
     planned = p
     plannedOutput = output
-    const areas = new Map()
-    for (const s of p.surfaces) {
-      if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
-      const b = scene.layers[s.id],
-        file = b?.cast || b?.source
-      if (!/^\d+\.(mp4|webm)$/.test(file)) continue
-      let twiceArea = 0
-      for (let i = 0; i < 4; i++) {
-        const [x, y] = s.points[i],
-          [a, b] = s.points[(i + 1) % 4]
-        twiceArea += x * b - y * a
-      }
-      areas.set(file, Math.max(areas.get(file) || 0, Math.abs(twiceArea)))
-    }
+    const areas = clipAreas(p, output)
     const total = [...areas.values()].reduce((a, b) => a + b, 0)
     sizes.clear()
     for (const [file, area] of areas) {
       // Keep resolution stable while a corner moves, then replan on save.
       const held = editing && clips.get(file)?.edge
-      const pixels = (80000 * area) / total
+      // RGB565 keeps 200k pixels per frame within ~115 MiB for ten seconds
+      // of video, before rounding down to the available sheet sizes.
+      const pixels = (200_000 * area) / total
       const edge =
-        areas.size === 1 ? 320 : [192, 128, 96, 64, 48].find((n) => n * n <= pixels) || 32
+        areas.size === 1 ? 320 : [320, 192, 128, 96, 64, 48].find((n) => n * n <= pixels) || 32
       sizes.set(file, held || edge)
     }
   }
@@ -379,10 +387,14 @@ export function renderer(canvas, getURL, makePatterns) {
       clip.pages.set(n, page)
     }
     const image = clip.pages.get(current)
-    if (image.naturalWidth && image.complete) {
-      const w = image.naturalWidth / columns,
-        h = image.naturalHeight / rows
-      image.tile = [(index % columns) * w, Math.floor((index % capacity) / columns) * h, w, h]
+    if (!image.tile && image.complete && image.naturalWidth) {
+      image.sheetWidth = image.naturalWidth
+      image.sheetHeight = image.naturalHeight
+      image.tile = [0, 0, image.sheetWidth / columns, image.sheetHeight / rows]
+    }
+    if (image.tile) {
+      image.tile[0] = (index % columns) * image.tile[2]
+      image.tile[1] = Math.floor((index % capacity) / columns) * image.tile[3]
       clip.last = image
     }
     // Retain every page for short loops within the shared budget.
@@ -392,7 +404,7 @@ export function renderer(canvas, getURL, makePatterns) {
       sizes.size <= 16 &&
       (edge !== 320 ||
         !clip.last ||
-        clip.last.naturalWidth * clip.last.naturalHeight * pageCount <= 18_000_000)
+        clip.last.sheetWidth * clip.last.sheetHeight * pageCount <= 18_000_000)
     if (!resident)
       for (const [n, page] of clip.pages) {
         if (n !== current && n !== next && page !== clip.last) {
@@ -550,8 +562,9 @@ export function renderer(canvas, getURL, makePatterns) {
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
     gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
     if (!p.black) prepare(p.surfaces)
-    if (receiver && !p.black && !p.grid) planClips(p, scene, output, editing)
+    if (receiver && !p.black && !p.grid) planClips(p, output, editing)
     let slot = 0
+    let blending = true
     if (!p.black)
       for (let i = 0; i < p.surfaces.length; i++) {
         const s = p.surfaces[i]
@@ -564,6 +577,7 @@ export function renderer(canvas, getURL, makePatterns) {
         const range = ranges.get(s)
         let count = range.count
         const tex = generated && generated.get(s)
+        let needsBlend = true
         gl.uniform4f(crop, 1, 1, 0, 0)
         gl.uniform4f(tile, 1, 1, 0, 0)
         if (
@@ -574,24 +588,37 @@ export function renderer(canvas, getURL, makePatterns) {
         ) {
           // One hardware video upload for every surface sharing this clip.
           const el = playback(b, t, time, used, clock)
-          if (!(el.videoWidth || el.naturalWidth) || el.readyState < 2) continue
+          if (!el.tile && (!(el.videoWidth || el.naturalWidth) || el.readyState < 2)) continue
           const [x, y, w, h] = fit(el, b)
           gl.uniform4f(crop, W / w, H / h, -x / w, -y / h)
           if (el.tile) {
+            needsBlend = !(
+              !b.react &&
+              (b.opacity ?? 1) === 1 &&
+              brightness >= 1 &&
+              (!b.blend || b.blend === 'Normal') &&
+              !s.left &&
+              !s.right &&
+              !s.top &&
+              !s.bottom
+            )
             const [u, v, tw, th] = el.tile
             // Half-texel inset prevents neighboring frames bleeding into edges.
             gl.uniform4f(
               tile,
-              (tw - 1) / el.naturalWidth,
-              (th - 1) / el.naturalHeight,
-              (u + 0.5) / el.naturalWidth,
-              (v + 0.5) / el.naturalHeight,
+              (tw - 1) / el.sheetWidth,
+              (th - 1) / el.sheetHeight,
+              (u + 0.5) / el.sheetWidth,
+              (v + 0.5) / el.sheetHeight,
             )
           }
           el.texture ??= texture()
           gl.bindTexture(gl.TEXTURE_2D, el.texture)
           if (el.uploaded !== (el.currentTime ?? 0)) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el)
+            // JPEG sheets have no alpha. Pack two bytes per pixel on Cast.
+            if (el.tile)
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, el)
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el)
             el.uploaded = el.currentTime ?? 0
           }
         } else if (tex) {
@@ -652,10 +679,16 @@ export function renderer(canvas, getURL, makePatterns) {
         )
         gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)
         gl.uniform1i(multiply, b.blend === 'Multiply' ? 1 : 0)
+        if (blending !== needsBlend) {
+          if (needsBlend) gl.enable(gl.BLEND)
+          else gl.disable(gl.BLEND)
+          blending = needsBlend
+        }
         if (b.blend === 'Multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA)
         else gl.blendFunc(gl.SRC_ALPHA, b.blend === 'Add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA)
         gl.drawArrays(gl.TRIANGLES, range.start, count)
       }
+    if (!blending) gl.enable(gl.BLEND)
     let playing = 0
     for (const [file, clip] of clips) {
       if (!clip.used || clip.native) {
