@@ -78,8 +78,14 @@ const errors = []
       }
       const body = route.request().postDataJSON()
       actions.push(body.action)
+        if (['card', 'start-hotspot', 'stop-hotspot'].includes(body.action)) {
+          return route.fulfill({
+            json: { ssid: 'Promin Setup TEST', password: 'dummy-secret', url: 'http://192.168.77.1/' },
+          })
+        }
       return route.fulfill({
         json: {
+            hotspot: true,
           nearby: [{ ssid: 'Studio guest', signal: -55, kind: 'Personal', band: '5 GHz' }],
           saved: body.action === 'save' ? [body.ssid] : [],
         },
@@ -99,6 +105,15 @@ const errors = []
     await page.getByText('Saved for automatic connection.').waitFor()
     assert.deepEqual(actions, ['scan', 'save'])
     assert(!JSON.stringify(await state()).includes('dummy-passphrase'))
+    await click('Offline setup')
+    await page.getByText('dummy-secret').waitFor()
+    await click('Test for 5 min')
+    await page.getByText(/Requested a five-minute test/).waitFor()
+    await click('End test')
+    await page.getByText(/Test ended/).waitFor()
+    await click('Hide card')
+    assert.equal(await page.getByText('dummy-secret').count(), 0)
+    assert.deepEqual(actions.slice(2), ['card', 'start-hotspot', 'stop-hotspot'])
     await click('Close')
     await click('Output ↗')
     await click('Prepare clip')
