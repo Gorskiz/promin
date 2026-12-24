@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from deploy.cast import DEFAULT, Output, disconnect, receiver_base
+from deploy.cast import APP_DASHCAST, DEFAULT, Output, disconnect, receiver_base
 
 
 class ReceiverAddress(TestCase):
@@ -24,6 +24,37 @@ class ReceiverAddress(TestCase):
         self.assertEqual(receiver_base("http://127.0.0.1:8787/m/test/", "192.168.77.15", True), ap)
         self.assertEqual(receiver_base(lan, "192.168.1.6", True), lan)
         self.assertEqual(receiver_base(lan, "192.168.77.15", False), lan)
+
+
+class LiveReceiver(TestCase):
+    @patch("deploy.cast.DashCastController")
+    def test_live_does_not_enqueue_clips_or_send_controller_credentials(self, controller):
+        device = Mock(app_id=DEFAULT)
+        out = Output(device, "http://host:8787/m/private-media/", 1)
+        out.command("live", {}, "screen-only")
+        controller.return_value.load_url.assert_called_once_with(
+            "http://host:8787/live/screen-only/", force=True)
+        device.app_id = APP_DASHCAST
+        out.tick({"black": True})
+        out.tick({"grid": True})
+        self.assertTrue(out.live and out.active)
+        device.media_controller.send_message.assert_not_called()
+        out.command("release", {})
+        device.quit_app.assert_called_once()
+        self.assertFalse(out.active)
+
+    @patch("deploy.cast.DashCastController")
+    def test_yield_when_another_app_takes_over(self, _):
+        device = Mock(app_id=DEFAULT)
+        out = Output(device, "http://host/m/key/", 1)
+        out.command("live", {}, "screen")
+        device.app_id = APP_DASHCAST
+        out.tick({})
+        device.app_id = "external"
+        out.tick({})
+        self.assertFalse(out.live or out.active)
+        out.command("release", {})
+        device.quit_app.assert_not_called()
 
 
 class Transport(TestCase):

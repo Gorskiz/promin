@@ -1,6 +1,6 @@
 # Promin
 
-Promin maps video, still images and animated patterns onto physical surfaces. Edit the room from a phone or laptop and run prepared scenes from an ARM64 Linux board. The Rust service stores the layout, schedules cues and serves media. A browser renders the live view with WebGL. An optional Python worker controls Chromecast receivers.
+Promin maps video, still images and animated patterns onto physical surfaces. Edit the room from a phone or laptop while a Chromecast or HDMI browser draws the show in WebGL. The Rust service stores the layout, schedules cues and serves media. An optional Python worker controls Chromecast receivers.
 
 ## Try it locally
 
@@ -18,11 +18,23 @@ Anyone with the studio URL can control the show and upload files. Use a trusted 
 
 ### Live browser output
 
-Open the HDMI window, move it to the projector and click for fullscreen. The window follows saved edits. Keep it running for live countdowns, responsive effects and immediate scene changes. Multiple outputs use server time but are not frame-locked. Local microphone analysis requires localhost or HTTPS and applies only in the browser that captured it. Use OSC for remote levels.
+Open the HDMI window, move it to the projector and click for fullscreen. The window follows saved edits. Keep it running for live countdowns, responsive effects and immediate scene changes. Multiple outputs use server time but are not frame-locked.
 
-### Standalone Cast
+### Live Chromecast mapping
 
-Install the worker as described in the [board guide](docs/board.md). In Chrome or Edge, select Output and prepare a clip or all scenes. Stay on the tab while recording. Promin captures the browser canvas, then FFmpeg makes silent 1280 × 720 H.264 files at 30 fps. Grid mode prepares a separate short test clip. Choose a receiver and press Cast only when ready to replace its current app.
+1. Install the worker in the [board guide](docs/board.md). Open **Output**, choose the projector number, check the receiver and tap **Cast live**. This replaces the current app. Allow internet access for the DashCast launcher. The receiver needs WebGL and direct access to Promin on the LAN.
+2. Wait for **Live** and the frame rate. In **Map**, turn on **Grid** and drag a numbered corner while watching the projection. Lift to save the edit. Undo reverses one drag. **Realign room** also previews live. Close it to cancel or apply the correction to every scene.
+3. Turn off Grid and adjust effects or change scenes. The receiver keeps drawing when the phone closes. Tap the live frame rate, select the receiver and press **Stop** to end the session. If the receiver changes networks or stops reporting frames, rescan and cast again.
+
+The Chromecast runs a continuous page, so there is no video queue or recurring player overlay. A launch screen can appear once. The board streams edits to a temporary receiver address tied to that device's IP. It sends the active scene and read-only media access. Keep the controller link private.
+
+The receiver maps at 1280 × 720 with 640 × 360 source textures. Aurora and Orbit use fewer, thicker lines on Cast. During a drag, Promin can reuse the last pattern while updating the corner positions every frame. Grid is the lightest option for aligning surfaces. Frame rate and media decoding depend on the device and scene.
+
+For audio-reactive layers, send OSC levels to the board or use **Share microphone level** from a controller on HTTPS or localhost. Keep that controller open while using its microphone. During a live Cast session the controller shares a numeric level with the board. Audio stays on the controller.
+
+### Recorded clips
+
+For a pre-rendered fallback, expand **Recorded clips** in Output in Chrome or Edge. Prepare one clip or all scenes, keeping the tab visible while recording. FFmpeg makes silent 1280 × 720 H.264 files at 30 fps. Grid mode prepares a separate short test clip. Select a receiver and press **Cast clip**. Chromecast can display playback controls between clips.
 
 A checkmark means a scene has a prepared clip for that output. Rebuild after geometry or creative changes. Unprepared scenes hold the previous clip. Live input and countdowns are frozen into recorded loops. Blackout loads black video and can lag. Switching scenes can buffer. Test a full cycle on your receiver before a show. The worker requests repeat and reloads finished media when necessary. It does not guarantee gapless loops, synchronized receivers or autonomous recovery after a complete power loss.
 
@@ -33,5 +45,6 @@ The default data directory is `promin-data`. Override it with `PROMIN_DATA` and 
 - Run `cargo test` and `cargo clippy --all-targets -- -D warnings`.
 - With PyChromecast 14.1.1 installed, run `python -m unittest discover -s tests`.
 - For the browser test, install Playwright and Chromium. Start a disposable localhost server with an empty data directory. Set `PROMIN_TEST_URL` to its full printed URL and run `node tests/studio.cjs`. Optionally set `CHROME_BIN` to a Chromium executable. The test edits the room and renders media.
+- For `node tests/live.cjs`, start a fresh disposable localhost server with no Cast worker. Set `PROMIN_DATA` to the same empty data directory for both processes and use the new `PROMIN_TEST_URL`. The test simulates discovery and opens a second browser page as the receiver.
 
 [Product research](docs/projection-mapping-research.md) describes design references and proposed work. [MIT license](LICENSE).

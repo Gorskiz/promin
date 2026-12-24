@@ -164,6 +164,7 @@ const errors = []
     ])
     await click('Close')
     await click('Output ↗')
+    await page.getByText('Recorded clips', { exact: true }).click()
     await click('Prepare clip')
     await page.waitForFunction(
       () => document.querySelector('#scenes').textContent.includes('\u2713'),

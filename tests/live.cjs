@@ -1,0 +1,148 @@
+// Disposable local studio + simulated Cast launch. No TV or internet required.
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const url = process.env.PROMIN_TEST_URL
+const dir = process.env.PROMIN_DATA
+const file = (name) => path.join(dir, name)
+const read = (name) => JSON.parse(fs.readFileSync(file(name), 'utf8'))
+const send = (endpoint, data) =>
+  fetch(url + endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+;(async () => {
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/\d+\/$/)
+  assert.equal(fs.readFileSync(file('url'), 'utf8').trim(), url)
+  assert(!fs.existsSync(file('room.json')) && !fs.existsSync(file('cast.json')))
+  const device = {
+    id: 'screen',
+    host: '127.0.0.1',
+    name: 'Test projector',
+    active: false,
+    output: 1,
+    state: 'Available',
+  }
+  const status = () =>
+    fs.writeFileSync(file('cast.json'), JSON.stringify({ updated: Date.now(), devices: [device] }))
+  status()
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN,
+    args: ['--enable-unsafe-swiftshader'],
+  })
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    })
+    const receiver = await browser.newPage()
+    await receiver.addInitScript(() => {
+      window.uploads = 0
+      const upload = WebGLRenderingContext.prototype.texImage2D
+      WebGLRenderingContext.prototype.texImage2D = function (...args) {
+        window.uploads++
+        return upload.apply(this, args)
+      }
+    })
+    const errors = []
+    for (const tab of [page, receiver]) {
+      tab.setDefaultTimeout(8000)
+      tab.on('pageerror', (e) => errors.push(e.message))
+    }
+    await page.goto(url)
+    const click = (id) => page.locator('#' + id).click()
+    await click('grid')
+    await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved')
+    await click('deploy')
+    await page.getByLabel(/Test projector/).check()
+    await page.getByRole('button', { name: 'Cast live' }).click()
+    await page.locator('#panel').waitFor({ state: 'hidden' })
+    const cmd = read('request.json')
+    assert.equal(cmd.action, 'live')
+    assert.equal(cmd.output, 1)
+    assert.equal(fs.readdirSync(file('media')).length, 0)
+    const live = new URL('/live/' + cmd.sessions.screen + '/', url)
+    device.active = device.live = true
+    status()
+    assert.equal((await fetch(new URL('/live/invalid/events', url))).status, 404)
+    await receiver.goto(live.href)
+    await page.waitForFunction(() => document.querySelector('#deploy').textContent.includes('fps'))
+    const lit = (expected) =>
+      receiver.waitForFunction((expected) => {
+        const gl = document.querySelector('canvas').getContext('webgl')
+        const px = new Uint8Array(4 * 75 * 75)
+        gl.readPixels(120, 720 - 185, 75, 75, gl.RGBA, gl.UNSIGNED_BYTE, px)
+        return expected === px.some((v, i) => i % 4 !== 3 && v > 30)
+      }, expected)
+    await lit(true)
+    const before = read('room.json')
+    const box = await page.locator('#handles').boundingBox()
+    const x = box.x + box.width * 0.09,
+      y = box.y + box.height * 0.14
+    const touch = await page.context().newCDPSession(page)
+    const finger = (type, dx, dy) =>
+      touch.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x: x + dx, y: y + dy, radiusX: 9, radiusY: 9 }],
+      })
+    await finger('touchStart', 0, 0)
+    await finger('touchMove', 54, 34)
+    await lit(false)
+    assert.deepEqual(read('room.json'), before, 'drag must stay in memory until pointer up')
+    await finger('touchEnd')
+    await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved')
+    assert.equal(read('room.json').rev, before.rev + 1)
+    assert.equal(await (await send('preview', { project: before })).json(), null)
+    await click('undo')
+    await lit(true)
+    await page.getByRole('button', { name: 'Realign room' }).click()
+    const pad = await page.locator('#panel canvas').boundingBox()
+    await page.mouse.move(pad.x + 3, pad.y + 3)
+    await page.mouse.down()
+    await page.mouse.move(pad.x + 70, pad.y + 48)
+    await lit(false)
+    await page.mouse.up()
+    await page.getByRole('button', { name: 'Close' }).click()
+    await lit(true)
+    await click('perform')
+    const brightness = page.getByLabel(/Master brightness/)
+    const saved = read('room.json')
+    await brightness.evaluate((input) => {
+      input.value = '0'
+      input.dispatchEvent(new Event('input'))
+    })
+    await lit(false)
+    assert.deepEqual(read('room.json'), saved)
+    await brightness.dispatchEvent('change')
+    await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved')
+    assert.equal(read('room.json').intensity, 0)
+    await click('undo')
+    await lit(true)
+    await send('preview', { level: 0.75 })
+    assert.equal((await (await fetch(url + 'state')).json()).level, 0.75)
+    await click('black')
+    await lit(false)
+    await click('black')
+    await lit(true)
+    assert.equal(await receiver.evaluate(() => window.uploads), 1, 'reuse the grid while mapping')
+    await click('map')
+    await click('grid')
+    await receiver.waitForFunction(() => window.uploads > 3)
+    await click('deploy')
+    await page.getByRole('button', { name: 'Stop' }).click()
+    await page.getByText('Command sent').waitFor()
+    assert.equal((await fetch(new URL('events', live))).status, 404)
+    assert.deepEqual(errors, [])
+    console.log(
+      'Live casting, mid-drag pixels, saved revision, undo, blackout and revocation passed',
+    )
+  } finally {
+    await browser.close()
+  }
+})().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

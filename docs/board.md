@@ -43,7 +43,7 @@ PROMIN_CAST_HOSTS=192.168.1.21
 PROMIN_OSC=192.168.1.20:9000
 ```
 
-Allow the phone and Chromecast to reach the HTTP port. Discovery uses mDNS. Rescan after connecting a new receiver. Reserve the board address in DHCP to keep links stable. The Cast worker monitors current sessions and yields to other apps. After a reboot verify the receiver and use Cast again if needed.
+Allow the phone and Chromecast to reach the HTTP port. Discovery uses mDNS. Rescan after connecting a new receiver. Reserve the board address in DHCP to keep links stable. The Cast worker monitors current sessions and yields to other apps. A brief service restart can reconnect the last live launch if the worker still reports it active. After a reboot verify the receiver and use **Cast live** again if needed.
 
 OSC is off by default. Only enable it on an isolated network. A sender with UDP access can change the show. Send individual OSC messages from TouchDesigner using an OSC Out DAT or a compatible bridge.
 
@@ -52,11 +52,11 @@ OSC is off by default. Only enable it on an isolated network. A sender with UDP 
 | /promin/scene | int32 starting at 1 | Select a scene and restart its clock |
 | /promin/blackout | int32 0 or 1 | Restore or black out |
 | /promin/bpm | float32 30–240 | Set tempo for live pulse effects |
-| /promin/level | float32 0–1 | Modulate reactive layers in browser outputs. Expires after 600 ms |
+| /promin/level | float32 0–1 | Modulate reactive layers on live Cast and browser outputs. Expires after 600 ms |
 
 ## Verification and rollback
 
-Check both services with `systemctl is-active promin promin-cast`. The public /health path returns Promin. Open the controller, verify a saved layout, prepare an output and rehearse on an idle receiver. Confirm loop boundaries, pause, a dropped phone connection and recovery. Duration and receiver latency matter for cues. A five-second preview alone cannot establish unattended reliability.
+Check both services with `systemctl is-active promin promin-cast`. The public /health path returns Promin. In **Output**, select an idle receiver and tap **Cast live**. Wait for the frame rate. Enable **Grid** and confirm the projected corners follow a drag before you release. Test undo, blackout, restore, a scene change and closing the phone. Rehearse with the actual media. If using **Recorded clips**, also check loop boundaries, playback controls and buffering.
 
 To suspend Promin run `systemctl disable --now promin`. To roll back an update, stop Promin, restore the chosen matching binary, worker and units from a known build as .new files and rerun the installer. Previous files under /opt/promin have a .previous suffix. Restore the corresponding private data backup if the project schema changed. Reverting the Git merge alone does not alter a deployed board.
 
@@ -75,7 +75,7 @@ The installer enables a dedicated radio helper and DHCP on wlan0 with a higher r
 1. Join the board and your phone or computer to the same private network using [Tailscale's setup guide](https://tailscale.com/docs/how-to/quickstart). Allow only trusted controllers to reach TCP 8787 and authorized SSH clients to reach TCP 22 in your tailnet. Promin uses the existing OpenSSH service. It does not require Tailscale SSH, subnet routes or an exit node.
 2. Open the studio on your LAN, tap the Wi-Fi icon and choose **Open private controller**. Bookmark that address. The private controller uses the board's Tailscale IPv4 address. The LAN view shows interface status but cannot access Wi-Fi credentials, scans or saved networks.
 3. For a network you will visit, select **Add network**, enter its exact name and choose **Save for later**. The board can then join when in range. For a nearby network, select it and choose **Connect now**. The helper waits up to 30 seconds for association and an IP address and reloads the saved profiles on failure. Moving between networks can drop the browser connection. Reopen the private bookmark to confirm the address.
-4. Connect the phone and Chromecast to the same local network as the board. Avoid guest isolation and captive portals. If the board changes LAN addresses, Promin refreshes its pairing QR and Cast discovery. Select Cast again to start at the new venue.
+4. Connect the phone and Chromecast to the same local network as the board. Avoid guest isolation and captive portals. If the board changes LAN addresses, Promin refreshes its pairing QR and Cast discovery. Select **Cast live** again to start at the new venue.
 
 The panel supports WPA2 Personal, compatible mixed networks and open networks. WPA3-only and enterprise profiles are outside this release. The supplicant stores derived Wi-Fi keys in a root-only file under /etc/wpa_supplicant. These keys still grant network access. Keep them out of exports and backups shared with others.
 
@@ -109,7 +109,7 @@ Select **Wi-Fi → Travel** and wait for **Hotspot on**. Changing modes can disc
 
 1. With the board online, join its hotspot on your phone and verify that an internet page loads. Bookmark **Local controller** from the private card. Open that bookmark only while joined to your own Promin hotspot.
 2. Pair your Chromecast once with the hotspot using Google Home. Older Chromecasts remember one Wi-Fi network. If changing networks, start from the old network while the Chromecast is still reachable. Follow [Google's network change steps](https://support.google.com/chromecast/answer/7331010?hl=en). Set the phone to the board's hotspot for the new pairing.
-3. Look for **Travel hotspot** beside your receiver under **Output**. Select an output, prepare a clip and press Cast. New receivers appear through local discovery. Use Rescan if needed. The board serves local clips at 192.168.77.1 and keeps the hotspot up when the upstream connection changes. A new Cast session can still require internet to load [Google's receiver](https://developers.google.com/cast/docs/web_receiver).
+3. Look for **Travel hotspot** beside your receiver under **Output**. Select the receiver and press **Cast live**. New receivers appear through local discovery. Use Rescan if needed. The board serves the live page and media at 192.168.77.1 and keeps the hotspot up when the upstream connection changes. Plan for internet access to launch DashCast. Use HDMI if you need a fully offline start.
 4. At the venue, leave the phone and receiver on the hotspot. Plug Ethernet into the board or open **http://192.168.77.1/** and select the house Wi-Fi. The board uses Ethernet first. A change to the upstream Wi-Fi can briefly affect radio performance. Rehearse before the show.
 
 The permanent network uses IPv4, WPA2 and the standard Promin HTTP port 8787. Keep its password private. Anyone who joins can use the Wi-Fi setup page and share the board's internet. The board uses its system resolver, forwards internet traffic through eth0 or wlan0, and blocks forwarding to private IPv4 ranges and Tailscale. It adds its own nftables table and restores the interface forwarding flags it changed when stopped. The setup-only mode supplies neither gateway nor DNS. Neither mode can run if the uplink also uses 192.168.77.0/24.

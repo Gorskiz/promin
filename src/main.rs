@@ -1,3 +1,4 @@
+mod live;
 mod network;
 use axum::{
     Json, Router,
@@ -22,6 +23,7 @@ type Error = (StatusCode, String);
 type Api = Result<Json<V>, Error>;
 type Shared = Arc<Show>;
 struct Show {
+    live: Mutex<live::Live>,
     dir: PathBuf,
     doc: Mutex<V>,
     qr: Mutex<String>,
@@ -148,10 +150,8 @@ async fn read(State(s): State<Shared>) -> Json<V> {
             }
         }
     }
-    let status = fs::read(s.dir.join("cast.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<V>(&b).ok())
-        .unwrap_or_default();
+    let mut status = read_json(&s.dir, "cast.json");
+    s.live.lock().await.status(&mut status);
     let (seen, value) = *s.meter.lock().await;
     Json(
         json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":if t.saturating_sub(seen)<600{value}else{0.0}}),
@@ -240,10 +240,16 @@ async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body
     };
     Ok(Json(json!(name)))
 }
-async fn command(State(s): State<Shared>, Json(mut cmd): Json<V>) -> Api {
+fn read_json(dir: &std::path::Path, name: &str) -> V {
+    fs::read(dir.join(name))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+async fn command(State(s): State<Shared>, Json(cmd): Json<V>) -> Api {
     if !matches!(
         cmd["action"].as_str(),
-        Some("play" | "pause" | "resume" | "release" | "scan")
+        Some("live" | "play" | "pause" | "resume" | "release" | "scan")
     ) || !cmd["devices"]
         .as_array()
         .is_some_and(|a| a.len() <= 32 && a.iter().all(V::is_string))
@@ -251,9 +257,7 @@ async fn command(State(s): State<Shared>, Json(mut cmd): Json<V>) -> Api {
     {
         return Err(bad("Invalid receiver command"));
     }
-    cmd["nonce"] = json!(token());
-    atomic(&s.dir, "request.json", cmd.to_string().as_bytes()).map_err(bad)?;
-    Ok(Json(json!("Requested")))
+    live::command(&s, cmd).await
 }
 async fn osc(s: Shared, sock: tokio::net::UdpSocket) {
     let mut buf = [0; 2048];
@@ -296,6 +300,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(std::env::var_os("PROMIN_DATA").unwrap_or("promin-data".into()));
     fs::create_dir_all(dir.join("media"))?;
     let keys = dir.join("keys");
+    let live = if keys.exists() {
+        live::Live::restore(
+            &read_json(&dir, "request.json"),
+            &read_json(&dir, "cast.json"),
+        )
+    } else {
+        live::Live::default()
+    };
     if !keys.exists() {
         atomic(&dir, "keys", format!("{} {}", token(), token()).as_bytes())?
     }
@@ -325,6 +337,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build();
     let media = format!("/m/{media}");
     let s = Arc::new(Show {
+        live: Mutex::new(live),
         dir: dir.clone(),
         doc: Mutex::new(doc),
         qr: Mutex::new(qr),
@@ -349,6 +362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/state", get(read).post(update))
         .route("/upload/{ext}", post(upload))
         .route("/cast", post(command))
+        .route("/preview", post(live::preview))
         .route(
             "/pair.svg",
             get(|State(s): State<Shared>| async move {
@@ -390,6 +404,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_state(s.clone());
     let app = Router::new()
+        .route(
+            "/live/{key}/",
+            get(|| async { Html(include_str!("../web/live.html")) }),
+        )
+        .route(
+            "/live/engine.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/engine.js"),
+                )
+            }),
+        )
+        .route("/live/{key}/events", get(live::events))
+        .route("/live/{key}/report", post(live::report))
+        .with_state(s.clone())
         .route("/health", get(|| async { "Promin" }))
         .route(
             &format!("{prefix}/"),

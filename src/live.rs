@@ -1,0 +1,290 @@
+//! Live receivers get a short-lived, read-only stream for a single output.
+//! Only the controller can publish a preview. The saved revision always wins.
+use super::{Api, Error, Shared, V, atomic, bad, json, now, token, validate};
+use axum::{
+    Json,
+    extract::{ConnectInfo, Path, State},
+    http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
+};
+use futures_util::stream::{self, Stream};
+use std::{collections::HashMap, convert::Infallible, net::IpAddr, time::Duration};
+
+struct Session {
+    key: String,
+    host: IpAddr,
+    output: u64,
+    started: u64,
+    seen: u64,
+    fps: u64,
+    preview: u64,
+}
+
+impl Session {
+    fn new(key: String, host: IpAddr, output: u64) -> Self {
+        Self {
+            key,
+            host,
+            output,
+            started: now(),
+            seen: 0,
+            fps: 0,
+            preview: 0,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Live {
+    sessions: HashMap<String, Session>,
+    draft: Option<(u64, u64, V)>,
+    sequence: u64,
+}
+
+impl Live {
+    // A brief server restart should let the receiver reopen its EventSource.
+    // Never replay a launch command, even when the receiver is still online.
+    pub fn restore(cmd: &V, cast: &V) -> Self {
+        let mut live = Self::default();
+        if cmd["action"] != "live" || now().abs_diff(cast["updated"].as_u64().unwrap_or(0)) > 18000
+        {
+            return live;
+        }
+        for d in cast["devices"].as_array().into_iter().flatten() {
+            if d["active"] != true || d["live"] != true || d["output"] != cmd["output"] {
+                continue;
+            }
+            if let Some(id) = d["id"].as_str()
+                && cmd["devices"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&d["id"]))
+                && let Some(key) = cmd["sessions"][id].as_str()
+                && key.parse::<u128>().is_ok()
+                && let Some(host) = d["host"].as_str().and_then(|v| v.parse().ok())
+                && let Some(output @ 1..=8) = d["output"].as_u64()
+            {
+                live.sessions
+                    .insert(id.into(), Session::new(key.into(), host, output));
+            }
+        }
+        live
+    }
+
+    fn receiver(&mut self, key: &str, host: IpAddr) -> Option<&mut Session> {
+        self.sessions.values_mut().find(|v| {
+            v.key == key && v.host == host && now().saturating_sub(v.seen.max(v.started)) < 45000
+        })
+    }
+
+    pub fn status(&self, cast: &mut V) {
+        let Some(devices) = cast.get_mut("devices").and_then(V::as_array_mut) else {
+            return;
+        };
+        for d in devices {
+            if d["live"] != true || d["active"] != true {
+                continue;
+            }
+            let session = d["id"].as_str().and_then(|id| self.sessions.get(id));
+            if let Some(v) = session
+                && now().saturating_sub(v.seen) < 4000
+            {
+                d["state"] = json!(if v.fps == 0 {
+                    "Renderer stalled"
+                } else {
+                    "Live"
+                });
+                d["fps"] = json!(v.fps);
+                d["preview"] = json!(v.preview);
+            } else if session.is_none_or(|v| now().saturating_sub(v.started.max(v.seen)) > 12000) {
+                d["state"] = json!("No live frames · cast again");
+            }
+        }
+    }
+
+    fn snapshot<'a>(&'a self, saved: &'a V, t: u64) -> (u64, &'a V) {
+        if let Some((time, seq, draft)) = &self.draft
+            && draft["rev"] == saved["rev"]
+            && t.saturating_sub(*time) < 1500
+        {
+            return (*seq, draft);
+        }
+        (0, saved)
+    }
+}
+
+pub async fn command(s: &Shared, mut cmd: V) -> Api {
+    let mut live = s.live.lock().await;
+    let mut fresh = HashMap::new();
+    cmd["sessions"] = json!({});
+    let devices = cmd["devices"].as_array().unwrap().clone();
+    if cmd["action"] == "live" {
+        let cast = super::read_json(&s.dir, "cast.json");
+        if devices.is_empty() {
+            return Err(bad("Select a receiver first."));
+        }
+        for id in &devices {
+            let name = id.as_str().unwrap();
+            let host = cast["devices"]
+                .as_array()
+                .and_then(|ds| ds.iter().find(|d| d["id"] == *id))
+                .and_then(|d| d["host"].as_str())
+                .and_then(|h| h.parse().ok())
+                .ok_or(bad("Receiver unavailable. Rescan and select it again."))?;
+            let key = token();
+            cmd["sessions"][name] = json!(key);
+            fresh.insert(
+                name.to_owned(),
+                Session::new(key, host, cmd["output"].as_u64().unwrap()),
+            );
+        }
+    }
+    cmd["nonce"] = json!(token());
+    atomic(&s.dir, "request.json", cmd.to_string().as_bytes()).map_err(bad)?;
+    if matches!(cmd["action"].as_str(), Some("play" | "live" | "release")) {
+        for id in devices {
+            live.sessions.remove(id.as_str().unwrap());
+        }
+        live.sessions.extend(fresh);
+    }
+    Ok(Json(json!("Requested")))
+}
+
+pub async fn preview(State(s): State<Shared>, Json(data): Json<V>) -> Api {
+    if let Some(level) = data["level"].as_f64() {
+        *s.meter.lock().await = (now(), level.clamp(0., 1.) as f32);
+    }
+    if data["project"].is_null() {
+        return Ok(Json(V::Null));
+    }
+    let mut draft = data;
+    let draft = draft["project"].take();
+    validate(&draft)?;
+    let saved = s.doc.lock().await;
+    if saved["rev"] != draft["rev"] {
+        return Ok(Json(V::Null));
+    }
+    let mut live = s.live.lock().await;
+    live.sequence = (live.sequence + 1).max(now());
+    live.draft = Some((now(), live.sequence, draft));
+    Ok(Json(json!(live.sequence)))
+}
+
+fn denied() -> Error {
+    (StatusCode::NOT_FOUND, "Live session expired".into())
+}
+
+pub async fn report(
+    State(s): State<Shared>,
+    ConnectInfo(path): ConnectInfo<super::network::Path>,
+    Path(key): Path<String>,
+    Json(data): Json<V>,
+) -> Api {
+    let mut live = s.live.lock().await;
+    let session = live.receiver(&key, path.source).ok_or_else(denied)?;
+    session.seen = now();
+    session.fps = data["fps"].as_u64().unwrap_or(0).min(120);
+    session.preview = data["preview"].as_u64().unwrap_or(0);
+    Ok(Json(V::Null))
+}
+
+pub async fn events(
+    State(s): State<Shared>,
+    ConnectInfo(path): ConnectInfo<super::network::Path>,
+    Path(key): Path<String>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Error> {
+    let host = path.source;
+    let output = s
+        .live
+        .lock()
+        .await
+        .receiver(&key, host)
+        .ok_or_else(denied)?
+        .output;
+    let feed = stream::unfold((s, key, None), move |(s, key, mut last)| async move {
+        loop {
+            if last.is_some() {
+                tokio::time::sleep(Duration::from_millis(24)).await;
+            }
+            let (at, level) = *s.meter.lock().await;
+            let saved = s.doc.lock().await;
+            let mut live = s.live.lock().await;
+            live.receiver(&key, host)?;
+            let t = now();
+            let level = if t.saturating_sub(at) < 600 {
+                level
+            } else {
+                0.
+            };
+            let (seq, p) = live.snapshot(&saved, t);
+            let stamp = (p["rev"].as_u64()?, seq, level);
+            if last == Some(stamp) {
+                continue;
+            }
+            let mut msg = json!({"now":t,"level":level,"preview":seq});
+            if last.is_none_or(|(r, q, _)| (r, q) != (stamp.0, seq)) {
+                let scene = &p["scenes"][p["active"].as_u64()? as usize];
+                msg["project"] = json!({"surfaces":p["surfaces"],"scenes":[scene],"active":0,
+                    "start":p["start"],"grid":p["grid"],"solo":p["solo"],"black":p["black"],
+                    "intensity":p["intensity"],"bpm":p["bpm"]});
+                msg["output"] = json!(output);
+                msg["media"] = json!(s.media);
+            }
+            drop(live);
+            drop(saved);
+            last = Some(stamp);
+            return Some((Ok(Event::default().data(msg.to_string())), (s, key, last)));
+        }
+    });
+    Ok(Sse::new(feed).keep_alive(KeepAlive::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_expires_and_a_commit_supersedes_it() {
+        let live = Live {
+            draft: Some((100, 5, json!({"rev":1}))),
+            ..Live::default()
+        };
+        assert_eq!(live.snapshot(&json!({"rev":1}), 130).0, 5);
+        assert_eq!(live.snapshot(&json!({"rev":2}), 131).0, 0);
+        assert_eq!(live.snapshot(&json!({"rev":1}), 1600).0, 0);
+    }
+
+    #[test]
+    fn restart_only_restores_the_current_live_output() {
+        let cmd = json!({"action":"live","devices":["tv"],"output":1,"sessions":{"tv":"4321"}});
+        let mut cast = json!({"updated":now(),"devices":[
+            {"id":"tv","active":true,"live":true,"host":"192.0.2.1","output":1}
+        ]});
+        assert_eq!(Live::restore(&cmd, &cast).sessions["tv"].key, "4321");
+        assert!(
+            Live::restore(&json!({"action":"release"}), &cast)
+                .sessions
+                .is_empty()
+        );
+        cast["updated"] = json!(now() - 19000);
+        assert!(Live::restore(&cmd, &cast).sessions.is_empty());
+        cast["updated"] = json!(now());
+        cast["devices"][0]["active"] = json!(false);
+        assert!(Live::restore(&cmd, &cast).sessions.is_empty());
+    }
+
+    #[test]
+    fn stream_is_bound_to_receiver_and_expires_without_reports() {
+        let mut live = Live::default();
+        let host = "192.0.2.1".parse().unwrap();
+        live.sessions
+            .insert("tv".into(), Session::new("session".into(), host, 1));
+        assert!(live.receiver("session", host).is_some());
+        assert!(
+            live.receiver("session", "192.0.2.2".parse().unwrap())
+                .is_none()
+        );
+        assert!(live.receiver("other", host).is_none());
+        live.sessions.get_mut("tv").unwrap().started = 0;
+        assert!(live.receiver("session", host).is_none());
+    }
+}

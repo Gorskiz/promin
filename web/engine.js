@@ -63,7 +63,7 @@ export function defaults() {
     })),
   }
 }
-function pattern(c, b, t, beat, now, name) {
+function pattern(c, b, t, beat, now, name, receiver) {
   const color = b.color || '#82b0ff'
   c.fillStyle = '#04060c'
   c.fillRect(0, 0, W, H)
@@ -111,8 +111,9 @@ function pattern(c, b, t, beat, now, name) {
   } else if (b.source === 'Orbit') {
     c.translate(640, 360)
     c.scale(1.35, 1)
-    for (let i = 0; i < 60; i++) {
-      c.rotate(0.038)
+    const step = receiver ? 2 : 1
+    c.rotate(0.038)
+    for (let i = 0; i < 60; i += step) {
       c.beginPath()
       c.ellipse(
         0,
@@ -123,8 +124,9 @@ function pattern(c, b, t, beat, now, name) {
         0,
         Math.PI * 2,
       )
-      c.lineWidth = 2
+      c.lineWidth = 2 * step
       c.stroke()
+      c.rotate(0.038 * step)
     }
   } else if (b.source === 'Prism') {
     c.translate(640, 360)
@@ -145,10 +147,12 @@ function pattern(c, b, t, beat, now, name) {
     )
     c.strokeStyle = grad
     c.globalCompositeOperation = 'lighter'
-    for (let i = 0; i < 130; i++) {
-      const k = i / 130,
+    // Older receivers rasterize these gradient curves in software.
+    const count = receiver ? 26 : 130
+    for (let i = 0; i < count; i++) {
+      const k = i / count,
         phase = t * 0.5 + k * 3
-      c.lineWidth = 1.7
+      c.lineWidth = receiver ? 5 : 1.7
       c.globalAlpha = 0.26 + 0.26 * Math.sin(k * 9) ** 2
       c.beginPath()
       c.moveTo(-5, 370 + 240 * Math.sin(phase))
@@ -164,13 +168,13 @@ function pattern(c, b, t, beat, now, name) {
     }
   }
 }
-export function renderer(canvas, getURL) {
+export function renderer(canvas, getURL, receiver = false) {
   canvas.width = W
   canvas.height = H
   const gl = canvas.getContext('webgl', {
     alpha: false,
     preserveDrawingBuffer: true,
-    antialias: true,
+    antialias: !receiver,
   })
   if (!gl) throw Error('WebGL unavailable. Enable hardware acceleration.')
   const pg = gl.createProgram()
@@ -206,15 +210,25 @@ export function renderer(canvas, getURL) {
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 20, offset)
   }
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
-  for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
-    gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  function texture() {
+    const tex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+      gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    return tex
+  }
+  const scratch = texture(),
+    layers = []
   const buffer = document.createElement('canvas')
-  buffer.width = W
-  buffer.height = H
+  // Keep the output geometry at 720p but reduce texture upload bandwidth
+  // on older Cast hardware.
+  const scale = receiver ? 0.5 : 1
+  buffer.width = W * scale
+  buffer.height = H * scale
   const ctx = buffer.getContext('2d'),
     assets = new Map()
+  ctx.scale(scale, scale)
   function get(file) {
     if (!assets.has(file)) {
       const el = /\.(webm|mp4)$/.test(file) ? document.createElement('video') : new Image()
@@ -226,84 +240,115 @@ export function renderer(canvas, getURL) {
     }
     return assets.get(file)
   }
-  return function draw(p, time, output = 0, level = 0) {
+  function paint(p, s, b, t, time, used) {
+    ctx.clearRect(0, 0, W, H)
+    ctx.save()
+    if (s.shape === 'Ellipse') {
+      ctx.beginPath()
+      ctx.ellipse(640, 360, 640, 360, 0, 0, 7)
+      ctx.clip()
+    }
+    if (s.shape === 'Triangle') {
+      ctx.beginPath()
+      ctx.moveTo(640, 0)
+      ctx.lineTo(W, H)
+      ctx.lineTo(0, H)
+      ctx.clip()
+    }
+    if (b.span) {
+      const xs = s.points.map((a) => a[0]),
+        ys = s.points.map((a) => a[1])
+      ctx.scale(1 / (Math.max(...xs) - Math.min(...xs)), 1 / (Math.max(...ys) - Math.min(...ys)))
+      ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
+    }
+    if (effects.includes(b.source)) pattern(ctx, b, t, (t * p.bpm) / 60, time, s.name, receiver)
+    else {
+      const el = get(b.source)
+      used.add(el)
+      if (el.play) {
+        el.playbackRate = Math.max(0.25, b.speed ?? 1)
+        if (el.paused) el.play().catch(() => {})
+        if (Number.isFinite(el.duration) && Math.abs(el.currentTime - (t % el.duration)) > 0.45)
+          el.currentTime = t % el.duration
+      }
+      const w = el.videoWidth || el.naturalWidth,
+        h = el.videoHeight || el.naturalHeight
+      if (w && h) {
+        const scale = (b.fit === 'Cover' ? Math.max : Math.min)(W / w, H / h) * (b.zoom || 1)
+        const dw = b.fit === 'Stretch' ? W : w * scale,
+          dh = b.fit === 'Stretch' ? H : h * scale
+        ctx.drawImage(
+          el,
+          (W - dw) * (0.5 + (b.panX || 0)),
+          (H - dh) * (0.5 + (b.panY || 0)),
+          dw,
+          dh,
+        )
+      }
+    }
+    ctx.restore()
+    if (s.mask?.length >= 3) {
+      ctx.save()
+      ctx.beginPath()
+      s.mask.forEach(([x, y], i) => {
+        const prev = s.mask[(i + s.mask.length - 1) % s.mask.length],
+          next = s.mask[(i + 1) % s.mask.length]
+        if (s.round) {
+          if (!i) ctx.moveTo((prev[0] + x) * 640, (prev[1] + y) * 360)
+          ctx.quadraticCurveTo(x * W, y * H, (x + next[0]) * 640, (y + next[1]) * 360)
+        } else ctx.lineTo(x * W, y * H)
+      })
+      ctx.closePath()
+      ctx.globalCompositeOperation = s.cut ? 'destination-out' : 'destination-in'
+      ctx.fill()
+      ctx.restore()
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
+  }
+  return function draw(p, time, output = 0, level = 0, editing = false) {
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
     const scene = p.scenes[p.active],
       used = new Set(),
       elapsed = Math.max(0, (time - p.start) / 1000)
+    let slot = 0
     if (!p.black)
       for (const s of p.surfaces) {
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
         const b = p.grid ? { source: 'Grid' } : scene.layers[s.id]
         if (!b) continue
         const t = elapsed * (b.speed ?? 1)
-        ctx.clearRect(0, 0, W, H)
-        ctx.save()
-        if (s.shape === 'Ellipse') {
-          ctx.beginPath()
-          ctx.ellipse(640, 360, 640, 360, 0, 0, 7)
-          ctx.clip()
-        }
-        if (s.shape === 'Triangle') {
-          ctx.beginPath()
-          ctx.moveTo(640, 0)
-          ctx.lineTo(W, H)
-          ctx.lineTo(0, H)
-          ctx.clip()
-        }
-        if (b.span) {
-          const xs = s.points.map((a) => a[0]),
-            ys = s.points.map((a) => a[1])
-          ctx.scale(
-            1 / (Math.max(...xs) - Math.min(...xs)),
-            1 / (Math.max(...ys) - Math.min(...ys)),
-          )
-          ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
-        }
-        if (effects.includes(b.source)) pattern(ctx, b, t, (t * p.bpm) / 60, time, s.name)
-        else {
-          const el = get(b.source)
-          used.add(el)
-          if (el.play) {
-            el.playbackRate = Math.max(0.25, b.speed ?? 1)
-            if (el.paused) el.play().catch(() => {})
-            if (Number.isFinite(el.duration) && Math.abs(el.currentTime - (t % el.duration)) > 0.45)
-              el.currentTime = t % el.duration
+        // Re-warp cached pixels every frame. During a drag spend less time
+        // rasterizing animated patterns. Limit the cache to ~7 MiB per TV.
+        if (receiver && slot < 8 && effects.includes(b.source)) {
+          const layer = layers[slot] ?? (layers[slot] = { texture: texture() })
+          slot++
+          gl.bindTexture(gl.TEXTURE_2D, layer.texture)
+          const key = JSON.stringify([
+            s.id,
+            s.name,
+            s.shape,
+            s.mask,
+            s.cut,
+            s.round,
+            b.source,
+            b.color,
+            b.speed,
+            b.until,
+            b.span && s.points,
+            p.start,
+            p.bpm,
+          ])
+          const animated = b.source !== 'Grid' && b.source !== 'Solid'
+          if (key !== layer.key || (animated && (!editing || Math.abs(time - layer.time) >= 125))) {
+            paint(p, s, b, t, time, used)
+            layer.key = key
+            layer.time = time
           }
-          const w = el.videoWidth || el.naturalWidth,
-            h = el.videoHeight || el.naturalHeight
-          if (w && h) {
-            const scale = (b.fit === 'Cover' ? Math.max : Math.min)(W / w, H / h) * (b.zoom || 1)
-            const dw = b.fit === 'Stretch' ? W : w * scale,
-              dh = b.fit === 'Stretch' ? H : h * scale
-            ctx.drawImage(
-              el,
-              (W - dw) * (0.5 + (b.panX || 0)),
-              (H - dh) * (0.5 + (b.panY || 0)),
-              dw,
-              dh,
-            )
-          }
+        } else {
+          gl.bindTexture(gl.TEXTURE_2D, scratch)
+          paint(p, s, b, t, time, used)
         }
-        ctx.restore()
-        if (s.mask?.length >= 3) {
-          ctx.save()
-          ctx.beginPath()
-          s.mask.forEach(([x, y], i) => {
-            const prev = s.mask[(i + s.mask.length - 1) % s.mask.length],
-              next = s.mask[(i + 1) % s.mask.length]
-            if (s.round) {
-              if (!i) ctx.moveTo((prev[0] + x) * 640, (prev[1] + y) * 360)
-              ctx.quadraticCurveTo(x * W, y * H, (x + next[0]) * 640, (y + next[1]) * 360)
-            } else ctx.lineTo(x * W, y * H)
-          })
-          ctx.closePath()
-          ctx.globalCompositeOperation = s.cut ? 'destination-out' : 'destination-in'
-          ctx.fill()
-          ctx.restore()
-        }
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
         const map = warp(s.points),
           data = [],
           n = s.bendX || s.bendY ? 14 : 1

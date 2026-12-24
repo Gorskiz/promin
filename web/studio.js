@@ -41,6 +41,7 @@ let view = output || 1,
   media,
   p
 let recording = false,
+  tuning = false,
   dirty = false,
   saving = false,
   conflict = false,
@@ -93,11 +94,15 @@ function queue() {
 }
 async function save() {
   if (saving || !dirty || conflict) return
+  if (drag || tuning) {
+    timer = setTimeout(save, 90)
+    return
+  }
   saving = true
   dirty = false
   try {
     p.rev = await request('state', p)
-    $('saved').textContent = 'Saved'
+    if (!dirty) $('saved').textContent = 'Saved'
   } catch (e) {
     dirty = true
     $('saved').textContent = conflict ? 'Conflict' : 'Offline'
@@ -141,18 +146,33 @@ async function poll() {
       s = await request('state')
     offset = s.now - (Date.now() + start) / 2
     cast = s.cast
+    if (!output) {
+      const live = cast?.devices?.find((d) => d.active && d.live && d.output === view)
+      $('deploy').textContent = live
+        ? now() - cast.updated > 18000 ||
+          live.state === 'Renderer stalled' ||
+          live.state.startsWith('No live frames')
+          ? 'Check output'
+          : live.fps
+            ? 'Live · ' + live.fps + ' fps'
+            : 'Connecting…'
+        : 'Output ↗'
+      $('deploy').title = live ? live.name + ' · ' + live.state : 'Projection output'
+    }
     media = s.media
     if (!audio) level = s.level || 0
     if (!p) {
       p = s.project.version ? s.project : defaults()
       if (!s.project.version && !output) queue()
-    } else if (!dirty && !saving && !drag && !recording && s.project.rev > p.rev) {
+    } else if (!dirty && !saving && !drag && !tuning && !recording && s.project.rev > p.rev) {
       p = s.project
       sel = Math.min(sel, p.surfaces.length - 1)
       history = []
       future = []
       ui()
     }
+    if (!dirty && !saving && !conflict && $('saved').textContent === 'Offline')
+      $('saved').textContent = 'Saved'
     if (panel.open && $('devices')) devices()
   } catch (e) {
     $('saved').textContent = 'Offline'
@@ -169,6 +189,32 @@ if (output) {
 }
 let last = 0,
   captureProject
+let pendingPreview = false,
+  previewing = false,
+  lastPreview = 0,
+  lastGeometry = 0,
+  realignment = null
+// Coalesce pointer events and never queue a backlog behind a slow connection.
+function preview(time) {
+  if (output || previewing || conflict || recording || time - lastPreview < 32) return
+  const geometry = pendingPreview || ((drag || tuning || realignment) && time - lastGeometry > 500)
+  if (!geometry && !audio) return
+  if (!cast?.devices?.some((d) => d.live && d.active)) return
+  lastPreview = time
+  if (geometry) lastGeometry = time
+  previewing = true
+  pendingPreview = false
+  request('preview', {
+    project: geometry ? realignment || p : undefined,
+    level: audio ? level : undefined,
+  })
+    .catch(() => {
+      pendingPreview = !!drag || tuning
+    })
+    .finally(() => {
+      previewing = false
+    })
+}
 function frame(time) {
   requestAnimationFrame(frame)
   if (time - last < 30) return
@@ -178,6 +224,7 @@ function frame(time) {
     audio.getByteFrequencyData(a)
     level = Math.min(1, a.slice(0, 32).reduce((v, x) => v + x, 0) / 3200)
   }
+  preview(time)
   draw(captureProject || p, now(), view, level)
 }
 requestAnimationFrame(frame)
@@ -195,9 +242,23 @@ function field(label, obj, key, type = 'text', options = [], geometry = false, p
     ;[input.min, input.max, input.step] = options
   }
   input.value = obj[key] ?? (type === 'select' ? input.options[0].value : key === 'output' ? 0 : '')
-  if (type === 'range')
-    input.oninput = () => (l.firstChild.textContent = label + ' · ' + input.value)
+  const initial = obj[key]
+  if (type === 'range') {
+    // Returning to the starting value can end a drag without a change event.
+    input.onlostpointercapture = input.onblur = () => {
+      tuning = false
+    }
+    input.oninput = () => {
+      l.firstChild.textContent = label + ' · ' + input.value
+      obj[key] = +input.value
+      tuning = pendingPreview = true
+    }
+  }
   input.onchange = () => {
+    if (type === 'range') {
+      obj[key] = initial
+      tuning = false
+    }
     const value = ['range', 'number'].includes(type)
       ? Math.min(+input.max, Math.max(+input.min, +input.value))
       : input.value
@@ -368,7 +429,7 @@ function createTools(b) {
   toggle(r, 'Span', b, 'span')
   toggle(r, 'Audio reactive', b, 'react')
   if (b.react)
-    button(side, audio ? 'Disable microphone' : 'Enable microphone', async () => {
+    button(side, audio ? 'Disable microphone' : 'Share microphone level', async () => {
       if (audio) {
         audio.mic.getTracks().forEach((t) => t.stop())
         await audio.context.close()
@@ -550,6 +611,12 @@ function overlay() {
       fill: '#ffa07022',
     })
   s.points.forEach(([x, y], i) => {
+    node('circle', {
+      cx: x * W,
+      cy: y * H,
+      r: size * 22,
+      fill: 'transparent',
+    }).dataset.corner = i
     const circle = node('circle', {
       cx: x * W,
       cy: y * H,
@@ -608,14 +675,25 @@ svg.onpointerdown = (e) => {
     return
   }
   if (data.corner !== undefined) corner = +data.corner
-  drag = { x, y, whole: data.corner === undefined, initial: copy(p) }
+  const [cx, cy] = surface().points[corner]
+  drag = {
+    x,
+    y,
+    dx: x - cx,
+    dy: y - cy,
+    whole: data.corner === undefined,
+    initial: copy(p),
+    pointer: e.pointerId,
+  }
   svg.setPointerCapture(e.pointerId)
   overlay()
 }
 svg.onpointermove = (e) => {
-  if (!drag) return
+  if (!drag || e.pointerId !== drag.pointer) return
   let [x, y] = point(e)
   if (!drag.whole && !all) {
+    x -= drag.dx
+    y -= drag.dy
     const targets = p.surfaces
       .filter((s) => s !== surface())
       .flatMap((s) => s.points)
@@ -644,10 +722,11 @@ svg.onpointermove = (e) => {
     drag.x = x
     drag.y = y
   }
+  pendingPreview = true
   overlay()
 }
-svg.onlostpointercapture = () => {
-  if (!drag) return
+svg.onlostpointercapture = (e) => {
+  if (!drag || e.pointerId !== drag.pointer) return
   if (JSON.stringify(p.surfaces) !== JSON.stringify(drag.initial.surfaces)) {
     history.push(drag.initial)
     future = []
@@ -729,7 +808,7 @@ function realign() {
   el(
     'p',
     content,
-    'Drag the four corners of the full projection to their new positions. This adjusts every surface, including locked surfaces. Prepare Cast clips again afterward.',
+    'Drag the four corners to preview the whole room on live receivers. Apply adjusts every surface, including locked surfaces. Close to cancel.',
   )
   const photo = el('input', content)
   photo.type = 'file'
@@ -743,6 +822,24 @@ function realign() {
     guide = new Image(),
     q = copy(full)
   let handle = -1
+  function adjusted() {
+    const f = warp(q)
+    return p.surfaces.map((s) =>
+      s.points.map((v) =>
+        f(...v)
+          .slice(0, 2)
+          .map(clamp),
+      ),
+    )
+  }
+  panel.addEventListener(
+    'close',
+    () => {
+      if (realignment) pendingPreview = true
+      realignment = null
+    },
+    { once: true },
+  )
   function paint() {
     ctx.drawImage(guide.naturalWidth ? guide : stage, 0, 0, W, H)
     const f = warp(q)
@@ -780,20 +877,18 @@ function realign() {
       const old = q[handle]
       q[handle] = pos(e)
       if (!valid(q)) q[handle] = old
+      const points = adjusted()
+      if (points.every(valid)) {
+        realignment = { ...p, surfaces: p.surfaces.map((s, i) => ({ ...s, points: points[i] })) }
+        pendingPreview = true
+      }
       paint()
     }
   }
   pad.onlostpointercapture = () => (handle = -1)
   paint()
   button(content, 'Apply to all scenes', () => {
-    const f = warp(q),
-      points = p.surfaces.map((s) =>
-        s.points.map((v) =>
-          f(...v)
-            .slice(0, 2)
-            .map(clamp),
-        ),
-      )
+    const points = adjusted()
     if (!points.every(valid)) return say('Correction too narrow for one or more surfaces.')
     change(() => p.surfaces.forEach((s, i) => (s.points = points[i])), true)
     panel.close()
@@ -931,7 +1026,7 @@ const chosen = new Set()
 function devices() {
   const box = $('devices')
   box.replaceChildren()
-  if (!cast || now() - cast.updated > 18000)
+  if (!cast?.devices || now() - cast.updated > 18000)
     return el('p', box, 'Cast worker offline or discovering receivers.')
   if (!cast.devices.length) el('p', box, 'No receivers found. Check the network and rescan.')
   for (const d of cast.devices) {
@@ -947,6 +1042,7 @@ function devices() {
         (d.hotspot ? ' · Travel hotspot' : ' · Local network') +
         ' · ' +
         d.state +
+        (d.fps ? ' · ' + d.fps + ' fps' : '') +
         (d.active ? ' · Output ' + d.output : ''),
     )
   }
@@ -961,50 +1057,55 @@ $('deploy').onclick = () => {
     view = +input.value
     overlay()
   }
-  button(content, 'Open HDMI window ↗', () => window.open('?output=' + view, '_blank', 'noopener'))
-  el(
-    'p',
-    content,
-    'Move the window to your projector and tap it for fullscreen. It follows the current room.',
-  )
-  el('hr', content)
   el('h3', content, 'Chromecast')
-  el(
-    'p',
-    content,
-    'Prepare a silent loop per scene and output. Keep this tab visible while recording. A checkmark marks prepared scenes.',
-  )
-  const length = el('select', content)
-  for (const i of [5, 15, 30, 60, 120]) length.add(new Option(i + ' sec', i))
-  const b = button(content, 'Prepare clip', () => bake(+length.value, b))
-  if (p.grid) b.textContent = 'Prepare grid'
-  else {
-    const batch = button(content, 'Prepare all scenes', () => bake(+length.value, batch, true))
-  }
   el('div', content).id = 'devices'
   devices()
-  const r = row(content)
-  for (const [label, action] of [
-    ['Cast', 'play'],
-    ['Pause', 'pause'],
-    ['Resume', 'resume'],
-    ['Stop', 'release'],
-    ['Rescan', 'scan'],
-  ])
-    button(r, label, async () => {
-      if (!chosen.size && action !== 'scan') return say('Select a receiver first.')
-      if (action === 'play' && !p.black && !(p.grid ? p.grids : scene().renders)?.[view])
-        return say('Prepare a clip for this output first.')
+  async function send(action) {
+    if (!chosen.size && action !== 'scan') return say('Select a receiver first.')
+    if (action === 'play' && !p.black && !(p.grid ? p.grids : scene().renders)?.[view])
+      return say('Prepare a clip for this output first.')
+    if (action === 'play' || action === 'live') {
       await save()
       if (dirty || saving || conflict) return say('Wait for the room to save.')
-      await request('cast', { action, devices: [...chosen], output: view })
-      say('Command sent')
-    })
+    }
+    await request('cast', { action, devices: [...chosen], output: view })
+    if (action === 'live') {
+      panel.close()
+      say('Connecting live output… Use Grid to align corners.')
+    } else say('Command sent')
+  }
+  const controls = row(content)
+  button(controls, 'Cast live', () => send('live')).className = 'primary'
+  button(controls, 'Stop', () => send('release'))
+  button(controls, 'Rescan', () => send('scan'))
   el(
     'p',
     content,
-    'Cast replaces current playback. Multiple receivers start independently. An unprepared scene holds the previous clip.',
+    'Cast live replaces playback on the selected screens. Drag corners in Map, switch scenes or adjust effects while projecting.',
   )
+  button(content, 'Open HDMI window ↗', () => window.open('?output=' + view, '_blank', 'noopener'))
+  el('hr', content)
+  const clips = el('details', content)
+  el('summary', clips, 'Recorded clips')
+  el(
+    'p',
+    clips,
+    'Recorded loops cannot follow live edits. Chromecast may show playback controls between clips. Keep this tab visible while recording.',
+  )
+  const length = el('select', clips)
+  for (const i of [5, 15, 30, 60, 120]) length.add(new Option(i + ' sec', i))
+  const b = button(clips, 'Prepare clip', () => bake(+length.value, b))
+  if (p.grid) b.textContent = 'Prepare grid'
+  else {
+    const batch = button(clips, 'Prepare all scenes', () => bake(+length.value, batch, true))
+  }
+  const r = row(clips)
+  for (const [label, action] of [
+    ['Cast clip', 'play'],
+    ['Pause', 'pause'],
+    ['Resume', 'resume'],
+  ])
+    button(r, label, () => send(action))
 }
 panel.oncancel = (e) => {
   if (recording) e.preventDefault()
