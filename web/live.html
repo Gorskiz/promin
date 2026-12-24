@@ -18,6 +18,7 @@
   <canvas></canvas>
   <script type="module">
     import { renderer } from '../engine.js'
+    import { patterns } from '../patterns.js'
     const canvas = document.querySelector('canvas')
     let media,
       project,
@@ -27,8 +28,11 @@
       preview = 0,
       lastPreview = 0,
       frames = 0,
-      last = 0
-    const draw = renderer(canvas, (file) => media + '/' + encodeURIComponent(file), true)
+      total = 0,
+      windowStart = 0,
+      windowFrames = 0,
+      resize = false
+    const draw = renderer(canvas, (file) => media + '/' + encodeURIComponent(file), patterns)
     const feed = new EventSource('events')
     feed.onmessage = (event) => {
       const state = JSON.parse(event.data)
@@ -42,10 +46,15 @@
         offset = state.now - Date.now()
       level = state.level
     }
-    function frame(t) {
+    function frame() {
       requestAnimationFrame(frame)
-      if (!project || t - last < 30) return
-      last = t
+      if (!project) return
+      // Resize only immediately before drawing, so a change never flashes black.
+      if (resize) {
+        canvas.width = canvas.width === 1280 ? 960 : canvas.width === 960 ? 768 : 640
+        canvas.height = (canvas.width * 9) / 16
+        resize = false
+      }
       draw(project, Date.now() + offset, output, level, preview !== 0)
       lastPreview = Math.max(lastPreview, preview)
       frames++
@@ -55,12 +64,30 @@
     setInterval(() => {
       const t = performance.now()
       const fps = Math.round((1000 * frames) / (t - start))
+      // Use several seconds of frame counts, not rounded one-second samples.
+      if (!windowStart) windowStart = t
+      else if (canvas.width > 640) {
+        windowFrames += frames
+        const duration = t - windowStart
+        if (duration >= 2900) {
+          resize = windowFrames > 0 && (1000 * windowFrames) / duration < 30
+          windowStart = t
+          windowFrames = 0
+        }
+      }
+      total += frames
       start = t
       frames = 0
       fetch('report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fps, preview: lastPreview }),
+        body: JSON.stringify({
+          fps,
+          preview: lastPreview,
+          width: canvas.width,
+          total,
+          elapsed: Math.round(t),
+        }),
       })
         .then((response) => {
           if (response.status === 404) {

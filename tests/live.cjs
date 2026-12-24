@@ -41,6 +41,14 @@ const send = (endpoint, data) =>
     const receiver = await browser.newPage()
     await receiver.addInitScript(() => {
       window.uploads = 0
+      window.patterns = 0
+      window.mapped = 0
+      const draw = WebGLRenderingContext.prototype.drawArrays
+      WebGLRenderingContext.prototype.drawArrays = function (...args) {
+        if (this.getParameter(this.FRAMEBUFFER_BINDING)) window.patterns++
+        else window.mapped++
+        return draw.apply(this, args)
+      }
       const upload = WebGLRenderingContext.prototype.texImage2D
       WebGLRenderingContext.prototype.texImage2D = function (...args) {
         window.uploads++
@@ -130,7 +138,7 @@ const send = (endpoint, data) =>
     assert.equal(await receiver.evaluate(() => window.uploads), 1, 'reuse the grid while mapping')
     await click('map')
     await click('grid')
-    await receiver.waitForFunction(() => window.uploads > 3)
+    await receiver.waitForFunction(() => window.patterns > 3)
     await click('create')
     await page.getByLabel('Source').selectOption('Solid')
     await page.getByLabel('Ink').fill('#406080')
@@ -139,7 +147,15 @@ const send = (endpoint, data) =>
       tab.waitForFunction((expected) => {
         const gl = document.querySelector('canvas').getContext('webgl')
         const px = new Uint8Array(4)
-        gl.readPixels(640, 360, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+        gl.readPixels(
+          gl.drawingBufferWidth / 2,
+          gl.drawingBufferHeight / 2,
+          1,
+          1,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          px,
+        )
         return expected.every((value, i) => Math.abs(value - px[i]) < 2)
       }, rgb)
     await expectColor(receiver, [64, 96, 128])
@@ -165,6 +181,66 @@ const send = (endpoint, data) =>
     await expectColor(receiver, [76, 129, 182])
     await page.getByRole('button', { name: 'Original' }).click()
     await expectColor(receiver, [64, 96, 128])
+    // Ten mapped surfaces should require only two animated source draws.
+    const wall = await receiver.evaluate(async () => {
+      const { renderer, defaults } = await import('/live/engine.js')
+      const { patterns } = await import('/live/patterns.js')
+      const canvas = document.createElement('canvas')
+      const render = renderer(canvas, () => {}, patterns)
+      const gl = canvas.getContext('webgl')
+      const room = defaults()
+      room.surfaces = Array.from({ length: 10 }, (_, i) => {
+        const x = (i % 5) * 0.2,
+          y = Math.floor(i / 5) * 0.5
+        const id = String(i)
+        room.scenes[0].layers[id] = { source: 'Contour' }
+        return {
+          id,
+          points: [
+            [x, y],
+            [x + 0.18, y],
+            [x + 0.18, y + 0.45],
+            [x, y + 0.45],
+          ],
+        }
+      })
+      const results = []
+      for (const source of ['Aurora', 'Orbit', 'Prism']) {
+        room.scenes[0].layers['0'].source = source
+        const snapshot = structuredClone(room)
+        if (source === 'Orbit') snapshot.scenes[0].layers['5'].opacity = 0.5
+        const before = window.mapped
+        const frame = (t) => {
+          const start = window.patterns
+          render(snapshot, room.start + t, 1)
+          const px = new Uint8Array(180 * 180 * 4)
+          gl.readPixels(15, 490, 180, 180, gl.RGBA, gl.UNSIGNED_BYTE, px)
+          return { draws: window.patterns - start, px }
+        }
+        const a = frame(0),
+          b = frame(500)
+        results.push([
+          source,
+          a.draws,
+          b.draws,
+          window.mapped - before,
+          a.px.some((v, i) => Math.abs(v - b.px[i]) > 30),
+          gl.getError(),
+        ])
+      }
+      return results
+    })
+    assert.deepEqual(
+      wall,
+      ['Aurora', 'Orbit', 'Prism'].map((source) => [
+        source,
+        2,
+        2,
+        source === 'Orbit' ? 8 : 4,
+        true,
+        0,
+      ]),
+    )
     status()
     await click('deploy')
     await page.getByRole('button', { name: 'Stop' }).click()

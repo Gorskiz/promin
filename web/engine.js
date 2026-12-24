@@ -168,25 +168,41 @@ function pattern(c, b, t, beat, now, name, receiver) {
     }
   }
 }
-export function renderer(canvas, getURL, receiver = false) {
+export function program(gl, vertex, fragment, attributes) {
+  const pg = gl.createProgram()
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ]) {
+    const shader = gl.createShader(type)
+    gl.shaderSource(shader, source)
+    gl.compileShader(shader)
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader))
+    gl.attachShader(pg, shader)
+    gl.deleteShader(shader)
+  }
+  attributes.forEach((name, i) => gl.bindAttribLocation(pg, i, name))
+  gl.linkProgram(pg)
+  if (!gl.getProgramParameter(pg, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(pg))
+  return pg
+}
+export function renderer(canvas, getURL, makePatterns) {
+  const receiver = !!makePatterns
   canvas.width = W
   canvas.height = H
   const gl = canvas.getContext('webgl', {
     alpha: false,
-    preserveDrawingBuffer: true,
+    depth: false,
+    desynchronized: receiver,
+    preserveDrawingBuffer: !receiver,
     antialias: !receiver,
   })
   if (!gl) throw Error('WebGL unavailable. Enable hardware acceleration.')
-  const pg = gl.createProgram()
-  for (const [type, source] of [
-    [
-      gl.VERTEX_SHADER,
-      `attribute vec3 p;attribute vec2 uv; varying vec2 v;
+  const pg = program(
+    gl,
+    `attribute vec3 p;attribute vec2 uv; varying vec2 v;
  void main(){gl_Position=vec4((2.*p.x-1.)*p.z,(1.-2.*p.y)*p.z,0.,p.z); v=uv;}`,
-    ],
-    [
-      gl.FRAGMENT_SHADER,
-      `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
+    `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
  uniform bool multiply;
  uniform vec2 picture;
  void main(){
@@ -198,24 +214,23 @@ export function renderer(canvas, getURL, receiver = false) {
    c.rgb*=gain/(1.+(gain-1.)*peak);
    float gray=dot(c.rgb,vec3(.2126,.7152,.0722));
    c.rgb=clamp(mix(vec3(gray),c.rgb,picture.y),0.,1.);
-   vec4 f=smoothstep(vec4(0.),max(edges,vec4(.0001)),vec4(v,1.-v));
-   float a=c.a*opacity*f.x*f.y*f.z*f.w;
+   float a=c.a*opacity;
+   if(any(greaterThan(edges,vec4(0.)))) {
+     vec4 f=smoothstep(vec4(0.),max(edges,vec4(.0001)),vec4(v,1.-v));
+     a*=f.x*f.y*f.z*f.w;
+   }
    gl_FragColor=vec4(multiply?c.rgb*a:c.rgb,a);
  }`,
-    ],
-  ]) {
-    const shader = gl.createShader(type)
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader))
-    gl.attachShader(pg, shader)
-  }
-  gl.linkProgram(pg)
-  if (!gl.getProgramParameter(pg, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(pg))
+    ['p', 'uv'],
+  )
   gl.useProgram(pg)
   const picture = gl.getUniformLocation(pg, 'picture')
   gl.enable(gl.BLEND)
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  const mesh = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
+  const opacity = gl.getUniformLocation(pg, 'opacity')
+  const edges = gl.getUniformLocation(pg, 'edges')
+  const multiply = gl.getUniformLocation(pg, 'multiply')
   for (const [name, size, offset] of [
     ['p', 3, 0],
     ['uv', 2, 12],
@@ -232,6 +247,7 @@ export function renderer(canvas, getURL, receiver = false) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     return tex
   }
+  const generate = makePatterns?.(gl, texture)
   const scratch = texture(),
     layers = []
   const buffer = document.createElement('canvas')
@@ -319,25 +335,96 @@ export function renderer(canvas, getURL, receiver = false) {
     }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
   }
+  // A receiver gets a new immutable set of surfaces on each edit. Upload
+  // all of its vertices together, then reuse the buffer until the next edit.
+  // Studio editing mutates coordinates in place, so rebuild there each frame.
+  let previous
+  const ranges = new Map()
+  function prepare(surfaces) {
+    if (receiver && surfaces === previous) return
+    previous = surfaces
+    ranges.clear()
+    const data = []
+    for (const s of surfaces) {
+      const start = data.length / 5
+      const map = warp(s.points),
+        n = s.bendX || s.bendY ? 14 : 1
+      for (let i = 0; i < n; i++)
+        for (let j = 0; j < n; j++)
+          for (const [x, y] of [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 0],
+            [1, 1],
+            [0, 1],
+          ]) {
+            const u = (i + x) / n,
+              v = (j + y) / n,
+              f = Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
+            data.push(...map(u + f * (s.bendX || 0), v + f * (s.bendY || 0)), u, v)
+          }
+
+      ranges.set(s, { start, count: data.length / 5 - start })
+    }
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array(data),
+      receiver ? gl.STATIC_DRAW : gl.STREAM_DRAW,
+    )
+  }
   return function draw(p, time, output = 0, level = 0, editing = false) {
+    const scene = p.scenes[p.active],
+      used = new Set(),
+      elapsed = Math.max(0, (time - p.start) / 1000)
+    const generated = !p.black && !p.grid && generate?.(p, scene, output, elapsed)
+    if (generated?.size) {
+      gl.useProgram(pg)
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0)
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height)
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
     // Keep the original 0–100% fade separate from the RGB boost above 100%.
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
     gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
-    const scene = p.scenes[p.active],
-      used = new Set(),
-      elapsed = Math.max(0, (time - p.start) / 1000)
+    if (!p.black) prepare(p.surfaces)
     let slot = 0
     if (!p.black)
-      for (const s of p.surfaces) {
+      for (let i = 0; i < p.surfaces.length; i++) {
+        const s = p.surfaces[i]
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
         const b = p.grid ? { source: 'Grid' } : scene.layers[s.id]
         if (!b) continue
         const t = elapsed * (b.speed ?? 1)
         // Re-warp cached pixels every frame. During a drag spend less time
-        // rasterizing animated patterns. Limit the cache to ~7 MiB per TV.
-        if (receiver && slot < 8 && effects.includes(b.source)) {
+        // rasterizing animated patterns. Limit the cache to ~11 MiB per TV.
+        const range = ranges.get(s)
+        let count = range.count
+        const tex = generated && generated.get(s)
+        if (tex) {
+          gl.bindTexture(gl.TEXTURE_2D, tex)
+          // Keep painter order. Adjacent quads with identical uniforms can
+          // share one draw because their vertices are already contiguous.
+          while (i + 1 < p.surfaces.length) {
+            const next = p.surfaces[i + 1],
+              layer = scene.layers[next.id]
+            if (
+              generated.get(next) !== tex ||
+              (b.opacity ?? 1) !== (layer.opacity ?? 1) ||
+              !!b.react !== !!layer.react ||
+              (b.blend ?? 'Normal') !== (layer.blend ?? 'Normal') ||
+              (s.left || 0) !== (next.left || 0) ||
+              (s.top || 0) !== (next.top || 0) ||
+              (s.right || 0) !== (next.right || 0) ||
+              (s.bottom || 0) !== (next.bottom || 0)
+            )
+              break
+            count += ranges.get(next).count
+            i++
+          }
+        } else if (receiver && slot < 12 && effects.includes(b.source)) {
           const layer = layers[slot] ?? (layers[slot] = { texture: texture() })
           slot++
           gl.bindTexture(gl.TEXTURE_2D, layer.texture)
@@ -366,39 +453,15 @@ export function renderer(canvas, getURL, receiver = false) {
           gl.bindTexture(gl.TEXTURE_2D, scratch)
           paint(p, s, b, t, time, used)
         }
-        const map = warp(s.points),
-          data = [],
-          n = s.bendX || s.bendY ? 14 : 1
-        for (let i = 0; i < n; i++)
-          for (let j = 0; j < n; j++)
-            for (const [x, y] of [
-              [0, 0],
-              [1, 0],
-              [1, 1],
-              [0, 0],
-              [1, 1],
-              [0, 1],
-            ]) {
-              const u = (i + x) / n,
-                v = (j + y) / n,
-                f = Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
-              data.push(...map(u + f * (s.bendX || 0), v + f * (s.bendY || 0)), u, v)
-            }
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW)
         gl.uniform1f(
-          gl.getUniformLocation(pg, 'opacity'),
+          opacity,
           (b.opacity ?? 1) * (b.react ? 0.25 + 0.75 * level : 1) * Math.min(1, brightness),
         )
-        gl.uniform4fv(gl.getUniformLocation(pg, 'edges'), [
-          s.left || 0,
-          s.top || 0,
-          s.right || 0,
-          s.bottom || 0,
-        ])
-        gl.uniform1i(gl.getUniformLocation(pg, 'multiply'), b.blend === 'Multiply' ? 1 : 0)
+        gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)
+        gl.uniform1i(multiply, b.blend === 'Multiply' ? 1 : 0)
         if (b.blend === 'Multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA)
         else gl.blendFunc(gl.SRC_ALPHA, b.blend === 'Add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA)
-        gl.drawArrays(gl.TRIANGLES, 0, data.length / 5)
+        gl.drawArrays(gl.TRIANGLES, range.start, count)
       }
     for (const [key, el] of assets)
       if (!used.has(el)) {

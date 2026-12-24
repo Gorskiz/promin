@@ -1074,6 +1074,7 @@ function devices() {
         ' · ' +
         d.state +
         (d.fps ? ' · ' + d.fps + ' fps' : '') +
+        (d.width ? ' · ' + d.width + ' × ' + (d.width * 9) / 16 : '') +
         (d.active ? ' · Output ' + d.output : ''),
     )
   }
