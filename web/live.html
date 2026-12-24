@@ -1,0 +1,75 @@
+<!doctype html>
+<html>
+  <meta charset="utf-8" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Promin</title>
+  <style>
+    body {
+      margin: 0;
+      background: black;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+  <canvas></canvas>
+  <script type="module">
+    import { renderer } from '../engine.js'
+    const canvas = document.querySelector('canvas')
+    let media,
+      project,
+      output,
+      offset,
+      level = 0,
+      preview = 0,
+      lastPreview = 0,
+      frames = 0,
+      last = 0
+    const draw = renderer(canvas, (file) => media + '/' + encodeURIComponent(file), true)
+    const feed = new EventSource('events')
+    feed.onmessage = (event) => {
+      const state = JSON.parse(event.data)
+      if (state.project) {
+        media = state.media
+        output = state.output
+        project = state.project
+        preview = state.preview
+      }
+      if (offset === undefined || Math.abs(Date.now() + offset - state.now) > 500)
+        offset = state.now - Date.now()
+      level = state.level
+    }
+    function frame(t) {
+      requestAnimationFrame(frame)
+      if (!project || t - last < 30) return
+      last = t
+      draw(project, Date.now() + offset, output, level)
+      lastPreview = Math.max(lastPreview, preview)
+      frames++
+    }
+    requestAnimationFrame(frame)
+    let start = performance.now()
+    setInterval(() => {
+      const t = performance.now()
+      const fps = Math.round((1000 * frames) / (t - start))
+      start = t
+      frames = 0
+      fetch('report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fps, preview: lastPreview }),
+      })
+        .then((response) => {
+          if (response.status === 404) {
+            feed.close()
+            project = null
+            canvas.width = canvas.width
+          }
+        })
+        .catch(() => {})
+    }, 1000)
+  </script>
+</html>

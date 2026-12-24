@@ -1,13 +1,14 @@
-"""Isolated Cast worker. Only a deliberate Play command may take a receiver."""
+"""Only a deliberate live or clip command may take a receiver."""
 import json
 import os
 from pathlib import Path
 import re
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import pychromecast
+from pychromecast.controllers.dashcast import APP_DASHCAST, DashCastController
 
 DATA = Path(os.environ.get("PROMIN_DATA", "promin-data"))
 DEFAULT = "CC1AD845"
@@ -85,6 +86,8 @@ class Output:
         self.owned = False
         self.pending = None
         self.transport = None
+        self.live = False
+        self.dash = None
 
     @property
     def media(self):
@@ -104,13 +107,33 @@ class Output:
             "items": [{"media": media, "autoplay": True, "preloadTime": 2}],
         }, inc_session_id=True)
 
-    def command(self, action, room):
-        if action == "play":
+    def command(self, action, room, session=None):
+        if action == "live":
+            if not session:
+                self.note = "Missing live session"
+                return
+            self.device.wait(timeout=8)
+            if not self.dash:
+                self.dash = DashCastController()
+                self.device.register_handler(self.dash)
+            # Force navigation leaves the launcher behind. Relaunch it
+            # before sending another URL to an already running live page.
+            if self.device.app_id == APP_DASHCAST:
+                self.device.quit_app()
+            self.pending = self.transport = None
+            self.paused = self.owned = False
+            self.expected = ""
+            self.sent = time.monotonic()
+            self.note = "Starting live output"
+            self.dash.load_url(urljoin(self.base, "/live/" + session + "/"), force=True)
+            self.live = self.active = True
+        elif action == "play":
             name = select(room, self.index)
             if not name:
                 self.note = "Prepare this scene first"
                 return
             self.device.wait(timeout=8)
+            self.live = False
             self.active = True
             self.paused = False
             self.transport = None
@@ -131,9 +154,13 @@ class Output:
             self.pending = None
             self.active = False
             self.note = "Released"
-            if self.owned and self.media.status.content_id == self.expected:
+            if self.live:
+                self.live = False
+                if self.device.app_id == APP_DASHCAST:
+                    self.device.quit_app()
+            elif self.owned and self.media.status.content_id == self.expected:
                 self.media.stop()
-        elif self.active and action in ("pause", "resume"):
+        elif self.active and not self.live and action in ("pause", "resume"):
             self.paused = action == "pause"
             self.transport = action
 
@@ -141,6 +168,14 @@ class Output:
         if not self.active:
             return
         t = time.monotonic()
+        if self.live:
+            if self.device.app_id == APP_DASHCAST:
+                self.owned = True
+                self.note = "Waiting for live frames"
+            elif (self.owned and self.device.app_id) or t - self.sent > 25:
+                self.active = self.live = False
+                self.note = "Live output ended"
+            return
         if self.pending:
             if t - self.sent > 25:
                 self.active = False
@@ -214,11 +249,12 @@ def main():
             if uid not in devices:
                 devices[uid] = Output(device, receiver_base(base, device.cast_info.host, sharing), 0)
                 prior = previous.pop(uid, None)
-                if prior and prior.get("file"):
+                if prior and (prior.get("file") or prior.get("live")):
                     out = devices[uid]
                     device.start()
                     out.index = prior["output"]
-                    out.expected = out.base + prior["file"]
+                    out.live = prior.get("live", False)
+                    out.expected = "" if out.live else out.base + prior["file"]
                     out.paused = prior.get("paused", False)
                     out.active = True
                     out.sent = time.monotonic()
@@ -263,10 +299,10 @@ def main():
                     for uid in cmd.get("devices", []):
                         if uid in devices:
                             out = devices[uid]
-                            if cmd["action"] == "play":
+                            if cmd["action"] in ("play", "live"):
                                 out.index = cmd.get("output", 0)
                             try:
-                                out.command(cmd["action"], room)
+                                out.command(cmd["action"], room, cmd.get("sessions", {}).get(uid))
                             except Exception as e:
                                 out.note = str(e)
                 for out in devices.values():
@@ -277,6 +313,7 @@ def main():
                         out.note = "Reconnecting"
                 publish("cast.json", {"updated": int(time.time()*1000), "devices": [
                     {"id": uid, "name": out.device.name, "state": out.note, "active": out.active,
+                     "live": out.live, "host": out.device.cast_info.host,
                      "output": out.index, "position": out.media.status.current_time,
                      "file": out.expected.removeprefix(out.base), "paused": out.paused,
                      "hotspot": sharing and (out.device.cast_info.host or "").startswith("192.168.77.")}

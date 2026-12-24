@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 pub struct Path {
-    source: IpAddr,
+    pub(super) source: IpAddr,
     destination: Option<IpAddr>,
 }
 

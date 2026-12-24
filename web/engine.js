@@ -164,7 +164,7 @@ function pattern(c, b, t, beat, now, name) {
     }
   }
 }
-export function renderer(canvas, getURL) {
+export function renderer(canvas, getURL, receiver = false) {
   canvas.width = W
   canvas.height = H
   const gl = canvas.getContext('webgl', {
@@ -211,10 +211,14 @@ export function renderer(canvas, getURL) {
     gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
   const buffer = document.createElement('canvas')
-  buffer.width = W
-  buffer.height = H
+  // Keep the output geometry at 720p but reduce texture upload bandwidth
+  // on older Cast hardware.
+  const scale = receiver ? 0.5 : 1
+  buffer.width = W * scale
+  buffer.height = H * scale
   const ctx = buffer.getContext('2d'),
     assets = new Map()
+  ctx.scale(scale, scale)
   function get(file) {
     if (!assets.has(file)) {
       const el = /\.(webm|mp4)$/.test(file) ? document.createElement('video') : new Image()
