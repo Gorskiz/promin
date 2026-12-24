@@ -1,0 +1,20 @@
+[Unit]
+Description=Promin offline Wi-Fi setup
+Wants=promin-wifi.socket wpa_supplicant@wlan0.service
+After=promin-wifi.socket wpa_supplicant@wlan0.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/promin/hotspot.py
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RuntimeDirectory=promin-hotspot
+UMask=0077
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

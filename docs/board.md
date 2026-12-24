@@ -82,3 +82,26 @@ The panel supports WPA2 Personal, compatible mixed networks and open networks. W
 **Recovery.** Tailscale needs a working internet connection first. If the board cannot join a new network, connect Ethernet. Without Tailscale, run `ssh -N -L 127.0.0.1:18787:127.0.0.1:8787 user@your-board` on a trusted computer. In the private controller URL replace the hostname and port with `127.0.0.1:18787` and keep the full path. Never expose the tunnel to other computers.
 
 To disable the panel, connect Ethernet, disable and stop promin-wifi.socket, remove only the Promin drop-in /etc/systemd/system/promin.service.d/wifi.conf, reload systemd and restart promin. This leaves the existing Wi-Fi profiles in place.
+
+## Set up at a venue without internet
+
+**Before you leave**, open the private controller on your phone. Under **Wi-Fi → Offline setup**, save a private screenshot of the board's hotspot name, password and setup address. Anyone with this password can change the board's Wi-Fi while setup is active. Use **Test for 5 min** to rehearse while Ethernet is connected, then **End test**. Joining a different network during a test really changes the board's Wi-Fi.
+
+1. Power up without Ethernet. If no saved Wi-Fi works, the board starts its own **Promin Setup** network after about 30 seconds without a local IPv4 connection. Allow extra time for boot.
+2. Join that network on your phone using the password from the card. Stay connected if the phone warns about internet access. Open **http://192.168.77.1/** in your browser. This page runs entirely on the board.
+3. Select the venue network or enter the exact name manually. Enter the venue password and tap **Connect board**. A failed attempt restores the previous profiles after 30 seconds. If the phone lost the hotspot, rejoin it and retry.
+4. Once the board has a local address, the hotspot closes after about 20 seconds. Switch your phone and Chromecast to the venue Wi-Fi. Reopen the private controller when Tailscale reconnects. If the venue has no internet, use the displayed Wi-Fi address in place of the host in your controller bookmark, preserving the port and private path.
+
+The trigger checks the local connection on eth0 and wlan0. A working LAN with no internet still counts as connected. Setup supplies no internet gateway or DNS, and the portal accepts only scans and connection attempts. The board reserves 192.168.77.0/24 during setup and suppresses the hotspot if another interface already uses that subnet. Keep Ethernet available as a fallback.
+
+### Install the optional hotspot
+
+Install the Wi-Fi panel first. The radio must support a simultaneous access point and managed station. The K3B uses a temporary 2.4 GHz interface named promin0. Copy the current deploy/wifi.py, hotspot.py, portal.py, setup.html, promin-hotspot.service and install-hotspot.sh into /opt/promin. Install a matching studio build. Run as root on the board.
+
+```sh
+apt-get install iw iproute2 hostapd dnsmasq-base
+sh /opt/promin/install-hotspot.sh
+systemctl is-active promin-hotspot
+```
+
+The installer generates a unique WPA2 password once. Keep /etc/promin-hotspot.conf and /etc/promin-hotspot-card.json private. The supervisor starts its own hostapd and DHCP processes only when needed. Leave the distribution's standalone services disabled on this board. To turn off automatic setup, run `systemctl disable --now promin-hotspot` before disabling the Wi-Fi panel. This keeps the card and saved networks for a later reinstall.

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Promin · Offline setup</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      background: #16191f;
+      color: #edf0f6;
+      font:
+        16px/1.45 system-ui,
+        sans-serif;
+    }
+    body {
+      max-width: 28rem;
+      margin: auto;
+      padding: 32px 20px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+    }
+    svg {
+      color: #a3c9ff;
+    }
+    h1 {
+      font-size: 26px;
+      letter-spacing: -0.7px;
+      margin: 26px 0 8px;
+    }
+    p {
+      margin: 0 0 18px;
+      color: #adb8c8;
+      overflow-wrap: anywhere;
+    }
+    label {
+      display: block;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+    input,
+    select,
+    button {
+      min-width: 0;
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #424956;
+      border-radius: 10px;
+      background: #20242c;
+      color: inherit;
+      font: 16px system-ui;
+      margin-top: 6px;
+    }
+    button {
+      font-weight: 620;
+      cursor: pointer;
+    }
+    button[type='submit'] {
+      background: #a3c9ff;
+      color: #101b2c;
+      border: none;
+      margin-bottom: 16px;
+    }
+    button:disabled,
+    form[inert] {
+      opacity: 0.6;
+    }
+    [hidden] {
+      display: none;
+    }
+    #status {
+      color: #a3c9ff;
+    }
+    #status.error {
+      color: #ffb9ad;
+    }
+    #status.success {
+      color: #9ce6c8;
+    }
+  </style>
+  <header>
+    <svg
+      width="26"
+      height="26"
+      viewBox="0 0 26 26"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+    >
+      <path d="M2 11 24 3v20L2 15zM10 8v10" /></svg
+    >Promin
+  </header>
+  <h1>Connect your board</h1>
+  <p>
+    Stay on this hotspot even if your phone reports no internet. Choose the same Wi-Fi your
+    Chromecast uses.
+  </p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form method="post">
+    <label
+      >Nearby networks<select id="list">
+        <option value="">Enter a network manually</option>
+      </select></label
+    >
+    <label id="manual"
+      >Network name<input
+        id="ssid"
+        required
+        maxlength="32"
+        autocapitalize="none"
+        autocorrect="off"
+        autocomplete="off"
+    /></label>
+    <label id="security"
+      >Security<select id="kind">
+        <option value="Personal">WPA2 Personal / mixed</option>
+        <option value="Open">Open network</option>
+      </select></label
+    >
+    <label id="secret"
+      >Wi-Fi password<input
+        id="pass"
+        type="password"
+        required
+        minlength="8"
+        maxlength="63"
+        autocomplete="new-password"
+    /></label>
+    <button type="submit">Connect board</button>
+    <button type="button" id="scan">Scan again</button>
+  </form>
+  <script>
+    const $ = (id) => document.getElementById(id)
+    const form = document.querySelector('form')
+    const list = $('list'),
+      kind = $('kind'),
+      pass = $('pass'),
+      ssid = $('ssid')
+    function message(text, style = '') {
+      $('status').className = style
+      $('status').textContent = text
+    }
+    function security() {
+      pass.value = ''
+      pass.required = kind.value === 'Personal'
+      $('secret').hidden = !pass.required
+    }
+    list.onchange = () => {
+      message('')
+      const option = list.selectedOptions[0]
+      $('manual').hidden = $('security').hidden = !!list.value
+      ssid.value = list.value
+      kind.value = option.dataset.kind || 'Personal'
+      security()
+    }
+    kind.onchange = security
+    async function send(data) {
+      form.inert = true
+      const join = data.action === 'join'
+      message(
+        join
+          ? 'Connecting… Allow 30 seconds. If the hotspot disappears, join the new Wi-Fi and open your Promin bookmark.'
+          : 'Looking for Wi-Fi…',
+      )
+      try {
+        const response = await fetch('/network', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+          signal: AbortSignal.timeout(50000),
+        })
+        if (!response.ok) throw Error()
+        const result = await response.json()
+        if (result.error) {
+          message(
+            result.error + (join ? ' Check the network and password, then try again.' : ''),
+            'error',
+          )
+        } else if (join) {
+          form.hidden = true
+          message(
+            'Connected to ' +
+              data.ssid +
+              ' at ' +
+              result.address +
+              '. Join that network on your phone and reopen your Promin bookmark. The setup hotspot will close automatically.',
+            'success',
+          )
+        } else {
+          list.length = 1
+          for (const row of result.nearby) {
+            const item = new Option(row.ssid + ' · ' + row.band + ' · ' + row.kind, row.ssid)
+            item.disabled = row.kind === 'Unsupported'
+            item.dataset.kind = row.kind
+            list.add(item)
+          }
+          list.onchange()
+          message(list.length > 1 ? '' : 'No networks found. Enter a name or scan again.')
+        }
+      } catch {
+        message(
+          join
+            ? 'Check Promin on the new Wi-Fi. If the board is offline, reconnect to its setup hotspot and try again.'
+            : 'Scan unavailable. Check your hotspot connection or enter a network manually.',
+          'error',
+        )
+      } finally {
+        form.inert = false
+      }
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      const data = { action: 'join', ssid: ssid.value, password: pass.value, kind: kind.value }
+      pass.value = ''
+      send(data)
+    }
+    $('scan').onclick = () => send({ action: 'scan' })
+    $('scan').click()
+  </script>
+</html>

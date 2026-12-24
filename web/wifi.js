@@ -146,6 +146,59 @@ export async function setupWifi(dialog, request) {
       ;(name ? pass : ssid).focus()
     }
 
+    async function setupCard(op = 'card') {
+      body.inert = true
+      try {
+        const card = await request('network', { action: op })
+        if (card.error) throw Error(card.error)
+        if (!box.isConnected || !panel.open) return
+        body.replaceChildren()
+        message(
+          op === 'start-hotspot'
+            ? 'Requested a five-minute test. Look for the hotspot in Wi-Fi settings.'
+            : op === 'stop-hotspot'
+              ? 'Test ended. Automatic offline setup stays enabled.'
+              : '',
+        )
+        add(body, 'h3', 'Offline setup')
+        add(
+          body,
+          'p',
+          'Save a private screenshot before leaving. Anyone with this password can set up Wi-Fi when the hotspot is on.',
+        )
+        const details = add(body, 'dl')
+        for (const [label, value] of [
+          ['Hotspot', card.ssid],
+          ['Password', card.password],
+          ['Open', card.url],
+        ]) {
+          add(details, 'dt', label)
+          add(details, 'dd', value).style.overflowWrap = 'anywhere'
+        }
+        add(
+          body,
+          'p',
+          'Power on without Ethernet. If no saved Wi-Fi connects, wait about 30 seconds. Join the hotspot, stay connected without internet and open the address above in Safari.',
+        )
+        add(
+          body,
+          'p',
+          'Choose the venue Wi-Fi and enter its password. Once connected, switch your phone to that network and reopen this controller.',
+        )
+        const buttons = add(body, 'div', null, 'row')
+        action(buttons, 'Test for 5 min', () => setupCard('start-hotspot'))
+        action(buttons, 'End test', () => setupCard('stop-hotspot'))
+        action(buttons, 'Hide card', () => {
+          message('')
+          render()
+        })
+      } catch (e) {
+        message(e.message, true)
+      } finally {
+        body.inert = false
+      }
+    }
+
     function render() {
       body.replaceChildren()
       const { connected, saved, nearby } = networks
@@ -153,6 +206,7 @@ export async function setupWifi(dialog, request) {
       const toolbar = add(body, 'div', null, 'row')
       action(toolbar, 'Rescan', () => run({ action: 'scan' }, 'Scanning…'))
       action(toolbar, 'Add network', () => selectNetwork())
+      if (networks.hotspot) action(toolbar, 'Offline setup', () => setupCard())
       if (saved.length) add(body, 'h3', 'Saved on this board')
       for (const ssid of saved) {
         const line = add(body, 'div', null, 'wifi-line')
