@@ -225,7 +225,7 @@ pub async fn events(
                 let scene = &p["scenes"][p["active"].as_u64()? as usize];
                 msg["project"] = json!({"surfaces":p["surfaces"],"scenes":[scene],"active":0,
                     "start":p["start"],"grid":p["grid"],"solo":p["solo"],"black":p["black"],
-                    "intensity":p["intensity"],"bpm":p["bpm"]});
+                    "intensity":p["intensity"],"saturation":p["saturation"],"bpm":p["bpm"]});
                 msg["output"] = json!(output);
                 msg["media"] = json!(s.media);
             }

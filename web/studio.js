@@ -248,8 +248,15 @@ function field(label, obj, key, type = 'text', options = [], geometry = false, p
     input.onlostpointercapture = input.onblur = () => {
       tuning = false
     }
+    const picture = obj === p && (key === 'intensity' || key === 'saturation')
+    const updateLabel = () => {
+      const text = picture ? Math.round(100 * input.value) + '%' : input.value
+      l.firstChild.textContent = label + ' · ' + text
+      if (picture) input.setAttribute('aria-valuetext', text)
+    }
+    if (picture) updateLabel()
     input.oninput = () => {
-      l.firstChild.textContent = label + ' · ' + input.value
+      updateLabel()
       obj[key] = +input.value
       tuning = pendingPreview = true
     }
@@ -453,11 +460,35 @@ function createTools(b) {
   )
 }
 function performTools() {
+  p.intensity ??= 1
+  p.saturation ??= 1
+  const presets = row(side)
+  for (const [name, brightness, saturation] of [
+    ['Original', 1, 1],
+    ['Vivid', 2, 1.25],
+  ]) {
+    const selected = p.intensity === brightness && p.saturation === saturation
+    button(
+      presets,
+      name,
+      () => {
+        if (selected) return
+        change(() => {
+          p.intensity = brightness
+          p.saturation = saturation
+        }, true)
+      },
+      selected,
+    )
+  }
+  field('Master brightness', p, 'intensity', 'range', [0, 3, 0.01], true)
+  field('Saturation', p, 'saturation', 'range', [0, 2, 0.01], true)
+  el('p', side, 'Applies to all scenes and outputs. Above 100%, brightness lifts midtones.')
+  el('hr', side)
+  el('h2', side, 'Playback')
   el('p', side, 'Next · ' + p.scenes[(p.active + 1) % p.scenes.length].name)
   field('Scene name', scene(), 'name')
   field('Beats per minute', p, 'bpm', 'number', [30, 240, 1], true)
-  p.intensity ??= 1
-  field('Master brightness', p, 'intensity', 'range', [0, 1, 0.01], true)
   field('Seconds per scene', p, 'seconds', 'number', [2, 86400, 1])
   button(
     side,
@@ -539,7 +570,7 @@ function ui() {
     el('hr', list)
     el('p', list, 'Geometry is shared by every scene.')
   }
-  el('h2', side, mode === 'perform' ? 'Playback' : mode === 'map' ? 'Geometry' : surface().name)
+  el('h2', side, mode === 'perform' ? 'Picture' : mode === 'map' ? 'Geometry' : surface().name)
   if (mode === 'map') mapTools(surface())
   else if (mode === 'create') createTools(layer())
   else performTools()
