@@ -10,6 +10,7 @@ const path = require('node:path')
     page.setDefaultTimeout(5000)
     const origin = 'http://192.168.77.1'
     const requests = []
+    let permanent = false
     await page.route('**/*', async (route) => {
       const req = route.request()
       if (req.url() === origin + '/') {
@@ -20,13 +21,17 @@ const path = require('node:path')
       requests.push(data)
       if (data.action === 'scan') {
         return route.fulfill({
-          json: { nearby: [{ ssid: 'Studio <b>guest</b>', kind: 'Personal', band: '2.4 GHz' }] },
+          json: {
+            permanent,
+            nearby: [{ ssid: 'Studio <b>guest</b>', kind: 'Personal', band: '2.4 GHz' }],
+          },
         })
       }
       return route.fulfill({
-        json: data.password === 'test-success'
-          ? { address: '192.0.2.8' }
-          : { error: 'Connection failed.' },
+        json:
+          data.password === 'test-success'
+            ? { address: '192.0.2.8', permanent }
+            : { error: 'Connection failed.' },
       })
     })
     await page.goto(origin + '/')
@@ -46,9 +51,19 @@ const path = require('node:path')
     await page.locator('#pass').fill('test-success')
     await join.click()
     await page.getByText(/Connected to Hidden at 192.0.2.8/).waitFor()
-    assert.deepEqual(requests.map((r) => r.action), ['scan', 'join', 'join'])
+    assert.deepEqual(
+      requests.map((r) => r.action),
+      ['scan', 'join', 'join'],
+    )
     assert.equal(requests[1].ssid, 'Studio <b>guest</b>')
     assert.equal(await join.isVisible(), false)
+    permanent = true
+    await page.reload()
+    await page.getByText(/Keep your phone and Chromecast/).waitFor()
+    await page.locator('#list').selectOption('Studio <b>guest</b>')
+    await page.locator('#pass').fill('test-success')
+    await join.click()
+    await page.getByText(/Stay on this hotspot and open your local Promin bookmark/).waitFor()
     console.log('Offline phone setup passed')
   } finally {
     await browser.close()

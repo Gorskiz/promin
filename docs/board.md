@@ -94,14 +94,30 @@ To disable the panel, connect Ethernet, disable and stop promin-wifi.socket, rem
 
 The trigger checks the local connection on eth0 and wlan0. A working LAN with no internet still counts as connected. Setup supplies no internet gateway or DNS, and the portal accepts only scans and connection attempts. The board reserves 192.168.77.0/24 during setup and suppresses the hotspot if another interface already uses that subnet. Keep Ethernet available as a fallback.
 
+### Keep the same network at every venue
+
+In the private controller, open **Wi-Fi → Offline setup → Keep hotspot on**. The board saves this choice across restarts and reuses the password on your card. Switching modes briefly disconnects hotspot clients. **Use automatic setup** restores the temporary behavior.
+
+1. With the board online, join its hotspot on your phone and verify that an internet page loads. Bookmark **Local controller** from the private card. Open that bookmark only while joined to your own Promin hotspot.
+2. Pair your Chromecast once with the hotspot using Google Home. Older Chromecasts remember one Wi-Fi network. If changing networks, start from the old network while the Chromecast is still reachable. Follow [Google's network change steps](https://support.google.com/chromecast/answer/7331010?hl=en). Set the phone to the board's hotspot for the new pairing.
+3. Look for **Hotspot** beside your receiver under **Output**. Select an output, prepare a clip and press Play. New receivers appear through local discovery. Use Rescan if needed. The board serves local clips at 192.168.77.1 and keeps the hotspot up when the upstream connection changes. A new Cast session can still require internet to load [Google's receiver](https://developers.google.com/cast/docs/web_receiver).
+4. At the venue, leave the phone and receiver on the hotspot. Plug Ethernet into the board or open **http://192.168.77.1/** and select the house Wi-Fi. The board uses Ethernet first. A change to the upstream Wi-Fi can briefly affect radio performance. Rehearse before the show.
+
+The permanent network uses IPv4, WPA2 and the standard Promin HTTP port 8787. Keep its password private. Anyone who joins can use the Wi-Fi setup page and share the board's internet. The board uses its system resolver, forwards internet traffic through eth0 or wlan0, and blocks forwarding to private IPv4 ranges and Tailscale. It adds its own nftables table and restores the interface forwarding flags it changed when stopped. The setup-only mode supplies neither gateway nor DNS. Neither mode can run if the uplink also uses 192.168.77.0/24.
+
 ### Install the optional hotspot
 
-Install the Wi-Fi panel first. The radio must support a simultaneous access point and managed station. The K3B uses a temporary 2.4 GHz interface named promin0. Copy the current deploy/wifi.py, hotspot.py, portal.py, setup.html, promin-hotspot.service and install-hotspot.sh into /opt/promin. Install a matching studio build. Run as root on the board.
+Install the Wi-Fi panel first. The radio must support a simultaneous access point and managed station. The K3B uses a 2.4 GHz interface named promin0. Copy the current deploy/wifi.py, hotspot.py, sharing.py, portal.py, setup.html, promin-wifi@.service, promin-hotspot.service, build-k3b-ap.sh and install-hotspot.sh into /opt/promin. Install a matching studio build and Cast worker. Run as root on the board.
 
 ```sh
-apt-get install iw iproute2 hostapd dnsmasq-base
+apt-get install iw iproute2 hostapd dnsmasq-base nftables
+# For the K3B sv6621s driver on Debian trixie
+apt-get install build-essential pkg-config libnl-3-dev libnl-genl-3-dev libssl-dev
+sh /opt/promin/build-k3b-ap.sh
 sh /opt/promin/install-hotspot.sh
 systemctl is-active promin-hotspot
 ```
 
-The installer generates a unique WPA2 password once. Keep /etc/promin-hotspot.conf and /etc/promin-hotspot-card.json private. The supervisor starts its own hostapd and DHCP processes only when needed. Leave the distribution's standalone services disabled on this board. To turn off automatic setup, run `systemctl disable --now promin-hotspot` before disabling the Wi-Fi panel. This keeps the card and saved networks for a later reinstall.
+The stock hostapd on this K3B can broadcast a visible SSID but fail client association. The build script uses the matching Debian source and selects nl80211 management frames. It installs a private executable under /opt/promin. **Rebuild it after updating hostapd**, then restart promin-hotspot. Other radios can skip the build and use the distribution binary. Verify association, DHCP, DNS, internet access, local playback and the receiver label before leaving.
+
+The installer generates a unique WPA2 password once. Keep /etc/promin-hotspot.conf and /etc/promin-hotspot-card.json private. Leave standalone hostapd and dnsmasq services disabled on this board. To turn off both modes, run `systemctl disable --now promin-hotspot` before disabling the Wi-Fi panel. This keeps the card, mode and saved networks for a later reinstall.
