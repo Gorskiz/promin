@@ -17,6 +17,7 @@ struct Session {
     started: u64,
     seen: u64,
     fps: u64,
+    playing: u64,
     width: u64,
     total: u64,
     elapsed: u64,
@@ -32,6 +33,7 @@ impl Session {
             started: now(),
             seen: 0,
             fps: 0,
+            playing: 0,
             width: 0,
             total: 0,
             elapsed: 0,
@@ -99,6 +101,7 @@ impl Live {
                 } else {
                     "Live"
                 });
+                d["playing"] = json!(v.playing);
                 d["fps"] = json!(v.fps);
                 d["width"] = json!(v.width);
                 d["total"] = json!(v.total);
@@ -158,9 +161,43 @@ pub async fn command(s: &Shared, mut cmd: V) -> Api {
     Ok(Json(json!("Requested")))
 }
 
+// Never store samples or mic timing in a saved room. OSC can also drive level alone.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Meter {
+    seen: u64,
+    pub level: f32,
+    pub tempo: u64,
+    pub beat_at: u64,
+}
+
+impl Meter {
+    pub fn new(t: u64, level: f32, data: &V) -> Self {
+        let mut meter = Self {
+            seen: t,
+            level: level.clamp(0., 1.),
+            ..Self::default()
+        };
+        if let (Some(tempo @ 60..=200), Some(beat)) =
+            (data["tempo"].as_u64(), data["beatAt"].as_u64())
+            && beat.abs_diff(t) < 2500
+        {
+            meter.tempo = tempo;
+            meter.beat_at = beat;
+        }
+        meter
+    }
+    pub fn at(self, t: u64) -> Self {
+        if t.saturating_sub(self.seen) < 600 {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+
 pub async fn preview(State(s): State<Shared>, Json(data): Json<V>) -> Api {
     if let Some(level) = data["level"].as_f64() {
-        *s.meter.lock().await = (now(), level.clamp(0., 1.) as f32);
+        *s.meter.lock().await = Meter::new(now(), level as f32, &data);
     }
     if data["project"].is_null() {
         return Ok(Json(V::Null));
@@ -191,6 +228,7 @@ pub async fn report(
     let mut live = s.live.lock().await;
     let session = live.receiver(&key, path.source).ok_or_else(denied)?;
     session.seen = now();
+    session.playing = data["playing"].as_u64().unwrap_or(0);
     session.fps = data["fps"].as_u64().unwrap_or(0).min(120);
     session.width = data["width"].as_u64().unwrap_or(0).min(1280);
     session.total = data["total"].as_u64().unwrap_or(0);
@@ -217,22 +255,22 @@ pub async fn events(
             if last.is_some() {
                 tokio::time::sleep(Duration::from_millis(24)).await;
             }
-            let (at, level) = *s.meter.lock().await;
+            let meter = *s.meter.lock().await;
             let saved = s.doc.lock().await;
             let mut live = s.live.lock().await;
             live.receiver(&key, host)?;
             let t = now();
-            let level = if t.saturating_sub(at) < 600 {
-                level
-            } else {
-                0.
-            };
+            let meter = meter.at(t);
             let (seq, p) = live.snapshot(&saved, t);
-            let stamp = (p["rev"].as_u64()?, seq, level);
+            let stamp = (
+                p["rev"].as_u64()?,
+                seq,
+                (meter.level, meter.tempo, meter.beat_at),
+            );
             if last == Some(stamp) {
                 continue;
             }
-            let mut msg = json!({"now":t,"level":level,"preview":seq});
+            let mut msg = json!({"now":t,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at,"preview":seq});
             if last.is_none_or(|(r, q, _)| (r, q) != (stamp.0, seq)) {
                 let scene = &p["scenes"][p["active"].as_u64()? as usize];
                 msg["project"] = json!({"surfaces":p["surfaces"],"scenes":[scene],"active":0,
@@ -253,6 +291,18 @@ pub async fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_clock_is_transient_and_bounded() {
+        let meter = Meter::new(4000, 1.5, &json!({"tempo":128,"beatAt":3800}));
+        assert_eq!(meter.at(4599).tempo, 128);
+        assert_eq!(meter.level, 1.);
+        assert_eq!(meter.at(4600).beat_at, 0);
+        assert_eq!(
+            Meter::new(4000, 0., &json!({"tempo":120,"beatAt":1})).tempo,
+            0
+        );
+    }
 
     #[test]
     fn draft_expires_and_a_commit_supersedes_it() {

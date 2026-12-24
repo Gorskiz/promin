@@ -1,5 +1,6 @@
 import { renderer, defaults, valid, warp, effects, W, H, full } from './engine.js'
-import { setupWifi } from './wifi.js'
+import { microphone } from './beat.js'
+import { setupWifi, secureController } from './wifi.js'
 const $ = (id) => document.getElementById(id),
   el = (tag, parent, text) => {
     const n = document.createElement(tag)
@@ -137,7 +138,9 @@ function restore(from, to) {
   ui()
   queue()
 }
-let polling = false
+let polling = false,
+  clock = {},
+  starting = false
 async function poll() {
   if (polling) return
   polling = true
@@ -160,7 +163,10 @@ async function poll() {
       $('deploy').title = live ? live.name + ' · ' + live.state : 'Projection output'
     }
     media = s.media
-    if (!audio) level = s.level || 0
+    if (!audio) {
+      level = s.level || 0
+      clock = { tempo: s.tempo, beatAt: s.beatAt }
+    }
     if (!p) {
       p = s.project.version ? s.project : defaults()
       if (!s.project.version && !output) queue()
@@ -199,14 +205,14 @@ function preview(time) {
   if (output || previewing || conflict || recording || time - lastPreview < 32) return
   const geometry = pendingPreview || ((drag || tuning || realignment) && time - lastGeometry > 500)
   if (!geometry && !audio) return
-  if (!cast?.devices?.some((d) => d.live && d.active)) return
+  if (!audio && !cast?.devices?.some((d) => d.live && d.active)) return
   lastPreview = time
   if (geometry) lastGeometry = time
   previewing = true
   pendingPreview = false
   request('preview', {
     project: geometry ? realignment || p : undefined,
-    level: audio ? level : undefined,
+    ...(audio ? clock : {}),
   })
     .catch(() => {
       pendingPreview = !!drag || tuning
@@ -220,12 +226,17 @@ function frame(time) {
   if (time - last < 30) return
   last = time
   if (audio) {
-    const a = new Uint8Array(audio.frequencyBinCount)
-    audio.getByteFrequencyData(a)
-    level = Math.min(1, a.slice(0, 32).reduce((v, x) => v + x, 0) / 3200)
+    clock = audio.read(now())
+    level = clock.level
+    if ($('bass')) {
+      $('bass').value = level
+      const label = clock.tempo ? 'Use ' + clock.tempo + ' BPM' : 'Listening\u2026'
+      if ($('match').textContent !== label) $('match').textContent = label
+      $('match').disabled = !clock.tempo
+    }
   }
   preview(time)
-  draw(captureProject || p, now(), view, level)
+  draw(captureProject || p, now(), view, level, false, clock)
 }
 requestAnimationFrame(frame)
 setInterval(poll, output ? 180 : 850)
@@ -342,24 +353,43 @@ function mapTools(s) {
   if (s.locked) return
   button(side, 'Realign room', realign)
   const arrows = row(side)
+  arrows.classList.add('corners')
   for (const [i, label] of ['1', '2', '3', '4'].entries())
     button(
       arrows,
       label,
       () => {
         corner = i
-        ui()
+        Array.from(arrows.children).forEach((btn, j) => {
+          btn.classList.toggle('on', i === j)
+          btn.setAttribute('aria-pressed', i === j)
+        })
+        overlay()
       },
       corner === i,
-    )
+    ).setAttribute('aria-pressed', corner === i)
   const steps = row(side)
+  steps.classList.add('steps')
   for (const [label, x, y] of [
     ['←', -1, 0],
     ['↑', 0, -1],
     ['↓', 0, 1],
     ['→', 1, 0],
   ])
-    button(steps, label, () => change(() => move(x / W, y / H), true))
+    button(steps, label, () => {
+      if (recording) return
+      // Keep the tapped element in place through a burst of nudges.
+      const before = copy(p)
+      if (!move(x / W, y / H)) return
+      history.push(before)
+      future = []
+      $('undo').disabled = false
+      $('redo').disabled = true
+      invalidate(true)
+      pendingPreview = true
+      overlay()
+      queue()
+    })
   field('Shape', s, 'shape', 'select', ['Quad', 'Triangle', 'Ellipse'], true)
   const controls = row(side)
   button(
@@ -414,8 +444,149 @@ function dateField(label, obj, key) {
       if (key === 'until') invalidate()
     })
 }
+function assignSource(b, file) {
+  const asset = p.assets.find((a) => a.file === file)
+  if (b.beats) b.react = false
+  b.source = file
+  delete b.cast
+  delete b.beats
+  if (asset?.cast) b.cast = asset.cast
+  if (asset?.beats) {
+    b.beats = asset.beats
+    b.react = true
+    b.speed = 1
+  }
+  if (asset) {
+    b.fit = asset.portrait ? 'Stretch' : 'Contain'
+    b.zoom = 1
+    b.panX = b.panY = 0
+  }
+  invalidate()
+}
+function browse() {
+  dialog('Media library')
+  const search = el('input', content)
+  search.type = 'search'
+  search.placeholder = 'Search media'
+  search.setAttribute('aria-label', 'Search media')
+  const group = el('select', content)
+  group.setAttribute('aria-label', 'Collection')
+  group.add(new Option('All collections', ''))
+  const collection = (a) => a.group || 'Imports'
+  for (const name of [...new Set(p.assets.map(collection))].sort())
+    group.add(new Option(name, name))
+  const grid = el('div', content)
+  grid.className = 'library'
+  function refresh() {
+    grid.replaceChildren()
+    for (const a of p.assets) {
+      if (group.value && collection(a) !== group.value) continue
+      if (!(a.name + ' ' + collection(a)).toLowerCase().includes(search.value.trim().toLowerCase()))
+        continue
+      const item = button(
+        grid,
+        '',
+        () => {
+          if (!p.assets.some((asset) => asset.file === a.file))
+            return say('Media has changed. Reopen the library.')
+          panel.close()
+          change(() => assignSource(layer(), a.file))
+        },
+        layer().source === a.file,
+      )
+      if (/^\d+\.jpg$/.test(a.poster)) {
+        const img = el('img', item)
+        img.alt = ''
+        img.loading = 'lazy'
+        img.src = media + '/' + a.poster
+      }
+      el('span', item, a.name)
+      el('small', item, collection(a))
+    }
+    if (!grid.childElementCount) el('p', grid, 'No matching media')
+  }
+  search.oninput = group.onchange = refresh
+  refresh()
+}
+
+function stopMic() {
+  audio?.stop()
+  audio = null
+  level = 0
+  clock = {}
+  ui()
+}
+window.addEventListener('pagehide', () => {
+  if (audio) stopMic()
+})
+async function startMic() {
+  if (starting) return
+  if (!window.isSecureContext) {
+    const target = secureController(await request('network'))
+    if (!target) return say('Open the controller over HTTPS for microphone access.')
+    dialog('Private microphone')
+    el(
+      'p',
+      content,
+      'Connect Tailscale on this phone, then open the secure controller in Safari and tap Start microphone.',
+    )
+    const link = el('a', content, 'Open HTTPS controller')
+    link.href = target.href
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia)
+    return say('Open this page in Safari or Chrome for microphone access.')
+  starting = true
+  try {
+    audio = await microphone()
+    audio.stream.getAudioTracks()[0].onended = stopMic
+    ui()
+  } catch (e) {
+    say(
+      e.name === 'NotAllowedError'
+        ? 'Allow microphone access for this site, then try again.'
+        : e.message,
+    )
+  } finally {
+    starting = false
+  }
+}
+function micTools() {
+  const controls = row(side)
+  button(
+    controls,
+    audio ? 'Stop microphone' : 'Start microphone',
+    audio ? stopMic : startMic,
+    !!audio,
+  )
+  if (audio) {
+    const meter = el('meter', controls)
+    meter.id = 'bass'
+    meter.setAttribute('aria-label', 'Bass level')
+    const match = button(controls, 'Listening…', () => {
+      if (clock.tempo)
+        change(() => {
+          p.bpm = clock.tempo
+        }, true)
+    })
+    match.id = 'match'
+    match.disabled = true
+  }
+  el(
+    'p',
+    side,
+    audio
+      ? 'Keep this page open. Reactive layers follow the mic. Tap the tempo to save it for playback.'
+      : 'Only level and beat timing are shared. No audio is sent or saved.',
+  )
+}
 function createTools(b) {
-  field('Source', b, 'source', 'select', [...effects, ...p.assets.map((a) => [a.file, a.name])])
+  const source = field('Source', b, 'source', 'select', [
+    ...effects,
+    ...p.assets.map((a) => [a.file, a.name]),
+  ])
+  source.onchange = () => change(() => assignSource(b, source.value))
+  if (p.assets.length) button(side, 'Browse library \u00b7 ' + p.assets.length, browse)
   button(side, 'Import media', () => $('upload').click())
   if (effects.includes(b.source)) {
     field('Ink', b, 'color', 'color')
@@ -435,23 +606,7 @@ function createTools(b) {
   const r = row(side)
   toggle(r, 'Span', b, 'span')
   toggle(r, 'Audio reactive', b, 'react')
-  if (b.react)
-    button(side, audio ? 'Disable microphone' : 'Share microphone level', async () => {
-      if (audio) {
-        audio.mic.getTracks().forEach((t) => t.stop())
-        await audio.context.close()
-        audio = null
-        ui()
-        return
-      }
-      if (!navigator.mediaDevices) return say('Microphone needs localhost or HTTPS.')
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: true }),
-        ac = new AudioContext()
-      audio = ac.createAnalyser()
-      audio.mic = mic
-      ac.createMediaStreamSource(mic).connect(audio)
-      ui()
-    })
+  micTools()
   button(side, 'Apply across surfaces', () =>
     change(() => {
       for (const s of p.surfaces) scene().layers[s.id] = copy(b)
@@ -489,6 +644,7 @@ function performTools() {
   el('p', side, 'Next · ' + p.scenes[(p.active + 1) % p.scenes.length].name)
   field('Scene name', scene(), 'name')
   field('Beats per minute', p, 'bpm', 'number', [30, 240, 1], true)
+  micTools()
   field('Seconds per scene', p, 'seconds', 'number', [2, 86400, 1])
   button(
     side,
@@ -987,8 +1143,7 @@ $('upload').onchange = async (e) => {
     const file = await request('upload/' + f.name.split('.').pop().toLowerCase(), f)
     change(() => {
       p.assets.push({ file, name: f.name })
-      layer().source = file
-      invalidate()
+      assignSource(layer(), file)
     })
   }
   e.target.value = ''

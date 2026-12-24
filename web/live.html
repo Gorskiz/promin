@@ -25,13 +25,16 @@
       output,
       offset,
       level = 0,
+      clock,
       preview = 0,
       lastPreview = 0,
+      playing = 0,
       frames = 0,
       total = 0,
       windowStart = 0,
       windowFrames = 0,
       resize = false
+    const widths = [1280, 960, 768, 640, 576, 512]
     const draw = renderer(canvas, (file) => media + '/' + encodeURIComponent(file), patterns)
     const feed = new EventSource('events')
     feed.onmessage = (event) => {
@@ -45,17 +48,18 @@
       if (offset === undefined || Math.abs(Date.now() + offset - state.now) > 500)
         offset = state.now - Date.now()
       level = state.level
+      clock = { tempo: state.tempo, beatAt: state.beatAt }
     }
     function frame() {
       requestAnimationFrame(frame)
       if (!project) return
       // Resize only immediately before drawing, so a change never flashes black.
       if (resize) {
-        canvas.width = canvas.width === 1280 ? 960 : canvas.width === 960 ? 768 : 640
+        canvas.width = widths[widths.indexOf(canvas.width) + 1]
         canvas.height = (canvas.width * 9) / 16
         resize = false
       }
-      draw(project, Date.now() + offset, output, level, preview !== 0)
+      playing = draw(project, Date.now() + offset, output, level, preview !== 0, clock)
       lastPreview = Math.max(lastPreview, preview)
       frames++
     }
@@ -66,11 +70,11 @@
       const fps = Math.round((1000 * frames) / (t - start))
       // Use several seconds of frame counts, not rounded one-second samples.
       if (!windowStart) windowStart = t
-      else if (canvas.width > 640) {
+      else if (canvas.width > widths[widths.length - 1]) {
         windowFrames += frames
         const duration = t - windowStart
         if (duration >= 2900) {
-          resize = windowFrames > 0 && (1000 * windowFrames) / duration < 30
+          resize = windowFrames > 0 && (1000 * windowFrames) / duration < 29.5
           windowStart = t
           windowFrames = 0
         }
@@ -83,6 +87,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fps,
+          playing,
           preview: lastPreview,
           width: canvas.width,
           total,
