@@ -417,6 +417,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             }),
         )
+        .route(
+            "/live/patterns.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/patterns.js"),
+                )
+            }),
+        )
         .route("/live/{key}/events", get(live::events))
         .route("/live/{key}/report", post(live::report))
         .with_state(s.clone())

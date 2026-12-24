@@ -34,7 +34,9 @@ Open the HDMI window, move it to the projector and click for fullscreen. The win
 
 The Chromecast runs a continuous page, so there is no video queue or recurring player overlay. A launch screen can appear once. The board streams edits to a temporary receiver address tied to that device's IP. It sends the active scene and read-only media access. Keep the controller link private.
 
-The receiver maps at 1280 × 720 with 640 × 360 source textures. Aurora and Orbit use fewer, thicker lines on Cast. During a drag, Promin can reuse the last pattern while updating the corner positions every frame. Grid is the lightest option for aligning surfaces. Frame rate and media decoding depend on the device and scene.
+Live Cast targets 30 fps. Tap the frame rate to see the render resolution. The receiver starts at 1280 × 720. If sustained rendering falls below target, it can step down to 960 × 540, 768 × 432 or 640 × 360 for the session. The image still fills the projector and saved coordinates stay fixed. A fresh Cast starts at full resolution. The reported rate counts frames drawn by the receiver. The projector's physical refresh rate can differ.
+
+Aurora, Orbit, Prism and Contour on unmasked quads render on the GPU. Repeated patterns with the same color and speed share their animation. Aurora and Orbit use fewer, thicker lines on Cast. Masks, spanning, other shapes and video can cost more to draw. Grid is the lightest option for aligning surfaces.
 
 For audio-reactive layers, send OSC levels to the board or use **Share microphone level** from a controller on HTTPS or localhost. Keep that controller open while using its microphone. During a live Cast session the controller shares a numeric level with the board. Audio stays on the controller.
 

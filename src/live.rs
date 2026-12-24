@@ -17,6 +17,9 @@ struct Session {
     started: u64,
     seen: u64,
     fps: u64,
+    width: u64,
+    total: u64,
+    elapsed: u64,
     preview: u64,
 }
 
@@ -29,6 +32,9 @@ impl Session {
             started: now(),
             seen: 0,
             fps: 0,
+            width: 0,
+            total: 0,
+            elapsed: 0,
             preview: 0,
         }
     }
@@ -94,6 +100,9 @@ impl Live {
                     "Live"
                 });
                 d["fps"] = json!(v.fps);
+                d["width"] = json!(v.width);
+                d["total"] = json!(v.total);
+                d["elapsed"] = json!(v.elapsed);
                 d["preview"] = json!(v.preview);
             } else if session.is_none_or(|v| now().saturating_sub(v.started.max(v.seen)) > 12000) {
                 d["state"] = json!("No live frames · cast again");
@@ -183,6 +192,9 @@ pub async fn report(
     let session = live.receiver(&key, path.source).ok_or_else(denied)?;
     session.seen = now();
     session.fps = data["fps"].as_u64().unwrap_or(0).min(120);
+    session.width = data["width"].as_u64().unwrap_or(0).min(1280);
+    session.total = data["total"].as_u64().unwrap_or(0);
+    session.elapsed = data["elapsed"].as_u64().unwrap_or(0);
     session.preview = data["preview"].as_u64().unwrap_or(0);
     Ok(Json(V::Null))
 }
