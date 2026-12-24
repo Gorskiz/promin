@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Promin · Surface 01</title>
+<style>
+*{box-sizing:border-box}body{background:#101114;color:#eee;font:16px system-ui;margin:5vh auto;width:min(92%,940px)}
+header,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid #35373d;padding-bottom:18px}
+strong{font-size:24px;letter-spacing:3px}strong i{color:#cbff64}small,output{color:#bbbfc8}
+h2{font-size:18px;font-weight:500;margin:28px 0 6px}
+button,a{font:inherit;background:#26282f;border:none;color:white;padding:12px 16px;border-radius:8px;cursor:pointer;text-decoration:none}
+button:hover,a:hover{background:#41444d}button:disabled{opacity:.45}#render{background:#cbff64;color:#111;font-weight:600}
+main{position:relative;margin:28px 10px;aspect-ratio:16/9;background:#000}
+video,svg{width:100%;height:100%;position:absolute;object-fit:fill}svg{overflow:visible;touch-action:none}
+circle{fill:#cbff64;stroke:#101114;stroke-width:2;cursor:grab}
+section{margin:18px 0}video:fullscreen{object-fit:contain;background:black}
+</style>
+<header><strong><i>◢</i> PROMIN</strong><small>Surface 01 &nbsp; / &nbsp; 1280 × 720</small></header>
+<h2>Set the projection area</h2>
+<small>Drag the four corners over the source. Render to preview the warp.</small>
+<main>
+<video id="clip" muted loop playsinline autoplay src="/source.mp4"></video>
+<svg viewBox="0 0 1280 720" id="grid"><polygon fill="#cbff6415" stroke="#cbff64" stroke-width="4"></polygon>
+<circle/><circle/><circle/><circle/></svg>
+</main>
+<section><button id="render">Render clip</button><button id="reset">Reset</button><button id="edit" hidden>Edit corners</button><button id="screen" disabled>Fullscreen</button></section>
+<section><button data-action="cast">Cast</button><button data-action="pause">Pause Cast</button><button data-action="resume">Resume Cast</button></section>
+<output role="status">Source preview</output>
+<script>
+const $=s=>document.querySelector(s), grid=$('#grid'), clip=$('#clip'), statusLine=$('output')
+const initial=[0,0,1,0,1,1,0,1]
+let pts=initial.slice(),active=-1
+function draw(){
+ const coords=pts.map((v,i)=>v*(i%2?720:1280))
+ $('polygon').setAttribute('points',coords.join(' '))
+ grid.querySelectorAll('circle').forEach((c,i)=>{
+ c.setAttribute('cx',coords[i*2]);c.setAttribute('cy',coords[i*2+1]);c.setAttribute('r',12*1280/grid.clientWidth)
+ })
+}
+grid.onpointerdown=e=>{
+ const r=grid.getBoundingClientRect()
+ const distances=[0,2,4,6].map(i=>Math.hypot(e.clientX-r.left-pts[i]*r.width,e.clientY-r.top-pts[i+1]*r.height))
+ if(Math.min(...distances)>36)return
+ active=2*distances.indexOf(Math.min(...distances));grid.setPointerCapture(e.pointerId)
+}
+grid.onpointermove=e=>{
+ if(active<0)return
+ const r=grid.getBoundingClientRect(), clamp=x=>Math.max(0,Math.min(1,x))
+ pts[active]=clamp((e.clientX-r.left)/r.width);pts[active+1]=clamp((e.clientY-r.top)/r.height);draw()
+}
+grid.onlostpointercapture=()=>active=-1
+window.onresize=draw;draw()
+function preview(mapped){
+ grid.style.display=mapped?'none':'block'
+ $('#edit').hidden=!mapped;$('#screen').disabled=!mapped
+ clip.src=mapped?'/show.mp4?v='+Date.now():'/source.mp4'
+ if(!mapped)draw()
+}
+$('#edit').onclick=()=>preview(false)
+$('#reset').onclick=()=>{pts=initial.slice();preview(false)}
+$('#screen').onclick=()=>clip.requestFullscreen()
+async function send(path,body){
+ const buttons=[...document.querySelectorAll('button:not(:disabled)')]
+ buttons.forEach(b=>b.disabled=true)
+ statusLine.textContent=body?'Rendering…':'Contacting Chromecast…'
+ try{
+ const res=await fetch(path,{method:'POST',headers:{'X-Promin':'1','Content-Type':'application/json'},body})
+ statusLine.textContent=await res.text()
+ if(res.ok&&body) preview(true)
+ }catch(e){statusLine.textContent=e.message}
+ finally{buttons.forEach(b=>b.disabled=false)}
+}
+$('#render').onclick=()=>send('/render',JSON.stringify(pts))
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>send('/control/'+b.dataset.action))
+</script></html>
