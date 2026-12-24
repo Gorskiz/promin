@@ -206,10 +206,11 @@ export function renderer(canvas, getURL, makePatterns) {
  uniform bool multiply;
  uniform vec2 picture;
  uniform vec4 crop;
+ uniform vec4 tile;
  void main(){
    vec2 uv=v*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
-   vec4 c=texture2D(img,uv);
+   vec4 c=texture2D(img,uv*tile.xy+tile.zw);
    // Lift midtones without brightening the near-black pattern background.
    // Scale all channels together so highlights retain their hue.
    float peak=max(c.r,max(c.g,c.b));
@@ -229,6 +230,7 @@ export function renderer(canvas, getURL, makePatterns) {
   gl.useProgram(pg)
   const picture = gl.getUniformLocation(pg, 'picture')
   const crop = gl.getUniformLocation(pg, 'crop')
+  const tile = gl.getUniformLocation(pg, 'tile')
   gl.enable(gl.BLEND)
   const mesh = gl.createBuffer()
   gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
@@ -261,6 +263,7 @@ export function renderer(canvas, getURL, makePatterns) {
   buffer.width = W * scale
   buffer.height = H * scale
   const ctx = buffer.getContext('2d'),
+    clips = new Map(),
     assets = new Map()
   ctx.scale(scale, scale)
   function get(file) {
@@ -274,8 +277,96 @@ export function renderer(canvas, getURL, makePatterns) {
     }
     return assets.get(file)
   }
+  // Keep the current frame while the following page decodes. A page is a
+  // 6 x 5 contact sheet addressed in row-major order, including short loops.
+  function framePage(file, b, t, time, clock) {
+    let clip = clips.get(file)
+    if (!clip) {
+      clip = { pages: new Map(), position: t, stamp: time }
+      clips.set(file, clip)
+      fetch('frames/' + encodeURIComponent(file))
+        .then((response) => {
+          if (response.status === 400) {
+            // FFmpeg unavailable, unsupported input or over the cache limit.
+            clip.native = true
+            return
+          }
+          if (!response.ok) throw Error()
+          return response.json()
+        })
+        .then((count) => {
+          clip.count = count
+        })
+        .catch(() => {
+          // Reconnect after a network or server interruption.
+          setTimeout(() => {
+            if (clips.get(file) === clip) clips.delete(file)
+          }, 1500)
+        })
+    }
+    if (clip.used) return clip.native ? null : clip.last || {}
+    clip.used = true
+    if (clip.native) return null
+    if (!clip.count) return {}
+    const duration = clip.count / 30
+    if (b.beats && b.react && clock.tempo) {
+      const phase = ((time - clock.beatAt) * clock.tempo) / 60000
+      const error = phase - (clip.position * b.beats) / duration
+      clip.position +=
+        ((Math.max(0, Math.min(100, time - clip.stamp)) * clock.tempo * duration) /
+          (60000 * b.beats)) *
+        (1 + (error - Math.round(error)) * 0.42)
+    } else clip.position = t
+    clip.stamp = time
+    clip.position %= duration
+    const index = Math.min(clip.count - 1, Math.floor(clip.position * 30))
+    const current = Math.floor(index / 30)
+    const next = (current + 1) % Math.ceil(clip.count / 30)
+    for (const n of [current, next]) {
+      if (clip.pages.has(n)) continue
+      const page = new Image()
+      page.decoding = 'async'
+      page.onerror = () => {
+        // A dropped fetch must not send an otherwise working loop back to
+        // the hardware video overlay. Hold the last good frame and retry.
+        setTimeout(() => {
+          if (clip.pages.get(n) === page) clip.pages.delete(n)
+        }, 500)
+      }
+      page.src = getURL(file) + '.frames/' + n + '.jpg'
+      clip.pages.set(n, page)
+    }
+    const image = clip.pages.get(current)
+    if (image.naturalWidth && image.complete) {
+      const w = image.naturalWidth / 6,
+        h = image.naturalHeight / 5
+      image.tile = [(index % 6) * w, Math.floor((index % 30) / 6) * h, w, h]
+      clip.last = image
+    }
+    // Keep a short loop resident for repeat playback. With multiple sources
+    // or long clips only retain the current and upcoming sheets.
+    const resident =
+      clips.size === 1 &&
+      clip.count <= 300 &&
+      (!clip.last ||
+        clip.last.naturalWidth * clip.last.naturalHeight * Math.ceil(clip.count / 30) <= 18_000_000)
+    if (!resident)
+      for (const [n, page] of clip.pages) {
+        if (n !== current && n !== next && page !== clip.last) {
+          if (page.texture) gl.deleteTexture(page.texture)
+          clip.pages.delete(n)
+        }
+      }
+    return clip.last || {}
+  }
+
   function playback(b, t, time, used, clock) {
-    const el = get(receiver && b.cast ? b.cast : b.source)
+    const file = receiver && b.cast ? b.cast : b.source
+    if (receiver && /^\d+\.(mp4|webm)$/.test(file)) {
+      const page = framePage(file, b, t, time, clock)
+      if (page) return page
+    }
+    const el = get(file)
     if (used.has(el)) return el
     used.add(el)
     if (!el.play) return el
@@ -306,8 +397,8 @@ export function renderer(canvas, getURL, makePatterns) {
     return el
   }
   function fit(el, b) {
-    const w = el.videoWidth || el.naturalWidth,
-      h = el.videoHeight || el.naturalHeight
+    const w = el.tile?.[2] || el.videoWidth || el.naturalWidth,
+      h = el.tile?.[3] || el.videoHeight || el.naturalHeight
     const scale = (b.fit === 'Cover' ? Math.max : Math.min)(W / w, H / h) * (b.zoom || 1)
     const dw = b.fit === 'Stretch' ? W : w * scale,
       dh = b.fit === 'Stretch' ? H : h * scale
@@ -340,7 +431,7 @@ export function renderer(canvas, getURL, makePatterns) {
       pattern(ctx, b, t, ((beats % 1) + 1) % 1, time, s.name, receiver)
     } else {
       const el = playback(b, t, time, used, clock)
-      if (el.videoWidth || el.naturalWidth) ctx.drawImage(el, ...fit(el, b))
+      if (el.videoWidth || el.naturalWidth) ctx.drawImage(el, ...(el.tile || []), ...fit(el, b))
     }
     ctx.restore()
     if (s.mask?.length >= 3) {
@@ -430,6 +521,7 @@ export function renderer(canvas, getURL, makePatterns) {
         let count = range.count
         const tex = generated && generated.get(s)
         gl.uniform4f(crop, 1, 1, 0, 0)
+        gl.uniform4f(tile, 1, 1, 0, 0)
         if (
           !effects.includes(b.source) &&
           !b.span &&
@@ -441,6 +533,17 @@ export function renderer(canvas, getURL, makePatterns) {
           if (!(el.videoWidth || el.naturalWidth) || el.readyState < 2) continue
           const [x, y, w, h] = fit(el, b)
           gl.uniform4f(crop, W / w, H / h, -x / w, -y / h)
+          if (el.tile) {
+            const [u, v, tw, th] = el.tile
+            // Half-texel inset prevents neighboring frames bleeding into edges.
+            gl.uniform4f(
+              tile,
+              (tw - 1) / el.naturalWidth,
+              (th - 1) / el.naturalHeight,
+              (u + 0.5) / el.naturalWidth,
+              (v + 0.5) / el.naturalHeight,
+            )
+          }
           el.texture ??= texture()
           gl.bindTexture(gl.TEXTURE_2D, el.texture)
           if (el.uploaded !== (el.currentTime ?? 0)) {
@@ -510,6 +613,15 @@ export function renderer(canvas, getURL, makePatterns) {
         gl.drawArrays(gl.TRIANGLES, range.start, count)
       }
     let playing = 0
+    for (const [file, clip] of clips) {
+      if (!clip.used || clip.native) {
+        for (const image of clip.pages.values()) if (image.texture) gl.deleteTexture(image.texture)
+        clip.pages.clear()
+        clip.last = null
+        if (!clip.used) clips.delete(file)
+      } else if (clip.last) playing++
+      clip.used = false
+    }
     for (const [key, el] of assets)
       if (!used.has(el)) {
         if (el.texture) gl.deleteTexture(el.texture)

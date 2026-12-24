@@ -436,6 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .route("/live/{key}/events", get(live::events))
+        .route("/live/{key}/frames/{file}", get(live::frames))
         .route("/live/{key}/report", post(live::report))
         .with_state(s.clone())
         .route("/health", get(|| async { "Promin" }))

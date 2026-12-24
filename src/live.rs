@@ -219,6 +219,101 @@ fn denied() -> Error {
     (StatusCode::NOT_FOUND, "Live session expired".into())
 }
 
+// Some receivers decode video into an overlay that WebGL cannot sample.
+// Cache one second per JPEG, then change texture coordinates at 30 Hz.
+pub async fn frames(
+    State(s): State<Shared>,
+    ConnectInfo(path): ConnectInfo<super::network::Path>,
+    Path((key, file)): Path<(String, String)>,
+) -> Api {
+    s.live
+        .lock()
+        .await
+        .receiver(&key, path.source)
+        .ok_or_else(denied)?;
+    let (stem, ext) = file.rsplit_once('.').ok_or_else(denied)?;
+    let format = match ext {
+        "mp4" => "mov",
+        "webm" => "matroska",
+        _ => return Err(denied()),
+    };
+    if stem.is_empty() || !stem.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(denied());
+    }
+    let dir = s.dir.join("media");
+    let source = dir.join(&file).canonicalize().map_err(|_| denied())?;
+    let cache = dir.join(format!("{file}.frames"));
+    let cached = || {
+        std::fs::read_to_string(cache.join("count"))
+            .ok()?
+            .trim()
+            .parse::<usize>()
+            .ok()
+    };
+    if let Some(n) = cached() {
+        return Ok(Json(json!(n)));
+    }
+    let _guard = s.encoder.lock().await;
+    if let Some(n) = cached() {
+        return Ok(Json(json!(n)));
+    }
+    let work = tempfile::tempdir_in(&dir).map_err(bad)?;
+    // Count after resampling so a partial final sheet loops without black padding.
+    // Bound work and disk use for long files, which retain native playback.
+    let filter = concat!(
+        "fps=30,scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2,",
+        "metadata=mode=add:key=promin:value=1,",
+        "metadata=mode=print:key=promin:file=frames.txt,tile=6x5"
+    );
+    let result = tokio::process::Command::new("ffmpeg")
+        .current_dir(work.path())
+        .kill_on_drop(true)
+        .args(["-nostdin", "-loglevel", "error", "-threads", "2"])
+        .args([
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            format,
+            "-t",
+            "121",
+            "-i",
+        ])
+        .arg(source)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-filter_threads",
+            "2",
+            "-vf",
+            filter,
+            "-q:v",
+            "3",
+            "-threads",
+            "2",
+            "-start_number",
+            "0",
+            "%d.jpg",
+        ])
+        .status()
+        .await
+        .map_err(bad)?;
+    if !result.success() {
+        return Err(bad("Cannot prepare Cast frames"));
+    }
+    let count = std::fs::read_to_string(work.path().join("frames.txt"))
+        .map_err(bad)?
+        .lines()
+        .filter(|l| l.starts_with("frame:"))
+        .count();
+    if !(1..=3600).contains(&count) {
+        return Err(bad("Cast frame cache requires a clip up to two minutes"));
+    }
+    std::fs::write(work.path().join("count"), count.to_string()).map_err(bad)?;
+    std::fs::rename(work.path(), cache).map_err(bad)?;
+    Ok(Json(json!(count)))
+}
+
 pub async fn report(
     State(s): State<Shared>,
     ConnectInfo(path): ConnectInfo<super::network::Path>,
