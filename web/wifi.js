@@ -46,11 +46,11 @@ export async function setupWifi(dialog, request) {
         add(links, 'dd', ip || 'Not connected', ip ? 'up' : '')
       }
       if (!status.private) {
-        if (status.tail) {
+        if (status.tail || status.https) {
           message('Open the private controller with Tailscale connected to manage Wi-Fi.')
           const link = add(body, 'a', 'Open private controller ↗', 'primary')
-          const target = new URL(location.href)
-          target.hostname = status.tail
+          const target = secureController(status) || new URL(location.href)
+          if (!status.https) target.hostname = status.tail
           target.hash = 'wifi'
           link.href = target.href
         } else {
@@ -265,8 +265,8 @@ export async function setupWifi(dialog, request) {
             'p',
             'For travel, switch Chromecast in Google Home while its old network is still available. Connect your phone to the hotspot for setup. At the venue, use the address above to join Wi-Fi or plug in Ethernet.',
           )
-          const target = new URL(location.href)
-          target.hostname = new URL(card.url).hostname
+          const target = new URL(location.pathname, card.url)
+          target.port = location.protocol === 'http:' ? location.port : '8787'
           target.hash = ''
           add(body, 'a', 'Local controller ↗', 'primary').href = target.href
           add(
@@ -347,4 +347,9 @@ export async function setupWifi(dialog, request) {
     }
   }
   if (location.hash === '#wifi') launch.click()
+}
+
+export function secureController(status) {
+  if (!status.https || !/^[a-z0-9.-]+$/i.test(status.https)) return null
+  return new URL(location.pathname, 'https://' + status.https)
 }

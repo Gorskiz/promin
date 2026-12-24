@@ -81,7 +81,7 @@ fn enabled() -> bool {
 pub async fn status(ConnectInfo(path): ConnectInfo<Path>) -> Json<V> {
     let links = Links::read();
     Json(json!({"enabled":enabled(), "private":links.trusted(&path),
-        "ethernet":links.ethernet,"wifi":links.wifi,"tail":links.tail}))
+        "ethernet":links.ethernet,"wifi":links.wifi,"tail":links.tail,"https":std::env::var("PROMIN_HTTPS_HOST").ok()}))
 }
 
 pub async fn wifi(ConnectInfo(path): ConnectInfo<Path>, Json(req): Json<V>) -> Api {

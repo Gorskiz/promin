@@ -34,11 +34,19 @@ Open the HDMI window, move it to the projector and click for fullscreen. The win
 
 The Chromecast runs a continuous page, so there is no video queue or recurring player overlay. A launch screen can appear once. The board streams edits to a temporary receiver address tied to that device's IP. It sends the active scene and read-only media access. Keep the controller link private.
 
-Live Cast targets 30 fps. Tap the frame rate to see the render resolution. The receiver starts at 1280 × 720. If sustained rendering falls below target, it can step down to 960 × 540, 768 × 432 or 640 × 360 for the session. The image still fills the projector and saved coordinates stay fixed. A fresh Cast starts at full resolution. The reported rate counts frames drawn by the receiver. The projector's physical refresh rate can differ.
+Live Cast targets 30 fps. Tap the frame rate to see the render resolution. The receiver starts at 1280 × 720. If sustained rendering falls below target, it can step down to 960 × 540, 768 × 432, 640 × 360, 576 × 324 or 512 × 288 for the session. The image still fills the projector and saved coordinates stay fixed. A fresh Cast starts at full resolution. The reported rate counts frames drawn by the receiver. The projector's physical refresh rate can differ.
 
 Aurora, Orbit, Prism and Contour on unmasked quads render on the GPU. Repeated patterns with the same color and speed share their animation. Aurora and Orbit use fewer, thicker lines on Cast. Masks, spanning, other shapes and video can cost more to draw. Grid is the lightest option for aligning surfaces.
 
-For audio-reactive layers, send OSC levels to the board or use **Share microphone level** from a controller on HTTPS or localhost. Keep that controller open while using its microphone. During a live Cast session the controller shares a numeric level with the board. Audio stays on the controller.
+### Media and microphone
+
+Use **Create ? Browse library** to search imported media by name or collection. Selecting a clip changes the current layer. Use **Apply across surfaces** to repeat it. The gallery accepts optional asset fields `group`, `poster` (a local JPG filename), `portrait` and `cast` (a smaller copy for Cast). Set `beats` to the number of beats in a seamless loop to enable tempo following. Keep the same duration in both copies. Personal media stays on the server and is separate from this repository.
+
+On HTTPS or localhost, tap **Start microphone** in Create or Perform and allow access. Keep the controller in the foreground. Turn on **Audio reactive** for the layers you want to drive. The browser shares bass level and estimated beat timing with Promin. Audio stays on the phone. OSC levels also work. Meter data expires after 600 ms without updates.
+
+Pulse and beat-counted loops follow the live tempo. With a steady bass rhythm, **Use BPM** saves the estimate as the room tempo for Pulse. Detection can miss beats or follow half-time. Use the manual BPM field in Perform if needed.
+
+For a private HTTPS address on a Tailscale board, run `tailscale serve --bg --https=443 http://127.0.0.1:8787`. Set `PROMIN_HTTPS_HOST` to the Serve hostname without scheme or path and restart Promin. Open the same secret controller path on that HTTPS host. Restrict access to trusted tailnet devices because the local proxy also permits Wi-Fi administration. Keep the LAN address available for Chromecast. An isolated hotspot alone cannot provide this Tailscale connection.
 
 ### Recorded clips
 
@@ -52,7 +60,7 @@ The default data directory is `promin-data`. Override it with `PROMIN_DATA` and 
 
 - Run `cargo test` and `cargo clippy --all-targets -- -D warnings`.
 - With PyChromecast 14.1.1 installed, run `python -m unittest discover -s tests`.
-- For the browser test, install Playwright and Chromium. Start a disposable localhost server with an empty data directory. Set `PROMIN_TEST_URL` to its full printed URL and run `node tests/studio.cjs`. Optionally set `CHROME_BIN` to a Chromium executable. The test edits the room and renders media.
+- For the browser test, install Playwright and Chromium. Start a disposable localhost server with an empty data directory. Set `PROMIN_TEST_URL` to its full printed URL and run `node tests/studio.cjs`. Optionally set `CHROME_BIN` to a Chromium executable. The test edits the room and renders media. Run `node tests/create.cjs` against another fresh room to test mobile nudges, gallery selection and simulated beat levels.
 - For `node tests/live.cjs`, start a fresh disposable localhost server with no Cast worker. Set `PROMIN_DATA` to the same empty data directory for both processes and use the new `PROMIN_TEST_URL`. The test simulates discovery and opens a second browser page as the receiver.
 
 [Product research](docs/projection-mapping-research.md) describes design references and proposed work. [MIT license](LICENSE).

@@ -205,8 +205,11 @@ export function renderer(canvas, getURL, makePatterns) {
     `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
  uniform bool multiply;
  uniform vec2 picture;
+ uniform vec4 crop;
  void main(){
-   vec4 c=texture2D(img,v);
+   vec2 uv=v*crop.xy+crop.zw;
+   if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
+   vec4 c=texture2D(img,uv);
    // Lift midtones without brightening the near-black pattern background.
    // Scale all channels together so highlights retain their hue.
    float peak=max(c.r,max(c.g,c.b));
@@ -225,6 +228,7 @@ export function renderer(canvas, getURL, makePatterns) {
   )
   gl.useProgram(pg)
   const picture = gl.getUniformLocation(pg, 'picture')
+  const crop = gl.getUniformLocation(pg, 'crop')
   gl.enable(gl.BLEND)
   const mesh = gl.createBuffer()
   gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
@@ -270,7 +274,46 @@ export function renderer(canvas, getURL, makePatterns) {
     }
     return assets.get(file)
   }
-  function paint(p, s, b, t, time, used) {
+  function playback(b, t, time, used, clock) {
+    const el = get(receiver && b.cast ? b.cast : b.source)
+    if (used.has(el)) return el
+    used.add(el)
+    if (!el.play) return el
+    let rate = b.speed ?? 1
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      if (b.react && b.beats && clock.tempo) {
+        // Correct phase by varying playback speed, never seek on each hit.
+        const phase = ((time - clock.beatAt) * clock.tempo) / 60000
+        const actual = (el.currentTime * b.beats) / el.duration
+        const error = phase - actual - Math.round(phase - actual)
+        rate = ((clock.tempo * el.duration) / (60 * b.beats)) * (1 + error * 0.42)
+      } else if (!receiver && !el.aligned) {
+        // Align desktop outputs once. Repeated seeks can starve a slow decoder.
+        el.aligned = true
+        if (Math.abs(el.currentTime - (t % el.duration)) > 0.45) el.currentTime = t % el.duration
+      }
+    }
+    rate = Math.max(0.25, Math.min(4, rate))
+    if (Math.abs(el.playbackRate - rate) > 0.005) el.playbackRate = rate
+    if (el.paused && !el.starting && !el.error) {
+      el.starting = true
+      el.play()
+        .catch(() => {})
+        .finally(() => {
+          el.starting = false
+        })
+    }
+    return el
+  }
+  function fit(el, b) {
+    const w = el.videoWidth || el.naturalWidth,
+      h = el.videoHeight || el.naturalHeight
+    const scale = (b.fit === 'Cover' ? Math.max : Math.min)(W / w, H / h) * (b.zoom || 1)
+    const dw = b.fit === 'Stretch' ? W : w * scale,
+      dh = b.fit === 'Stretch' ? H : h * scale
+    return [(W - dw) * (0.5 + (b.panX || 0)), (H - dh) * (0.5 + (b.panY || 0)), dw, dh]
+  }
+  function paint(p, s, b, t, time, used, clock) {
     ctx.clearRect(0, 0, W, H)
     ctx.save()
     if (s.shape === 'Ellipse') {
@@ -291,30 +334,13 @@ export function renderer(canvas, getURL, makePatterns) {
       ctx.scale(1 / (Math.max(...xs) - Math.min(...xs)), 1 / (Math.max(...ys) - Math.min(...ys)))
       ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
     }
-    if (effects.includes(b.source)) pattern(ctx, b, t, (t * p.bpm) / 60, time, s.name, receiver)
-    else {
-      const el = get(b.source)
-      used.add(el)
-      if (el.play) {
-        el.playbackRate = Math.max(0.25, b.speed ?? 1)
-        if (el.paused) el.play().catch(() => {})
-        if (Number.isFinite(el.duration) && Math.abs(el.currentTime - (t % el.duration)) > 0.45)
-          el.currentTime = t % el.duration
-      }
-      const w = el.videoWidth || el.naturalWidth,
-        h = el.videoHeight || el.naturalHeight
-      if (w && h) {
-        const scale = (b.fit === 'Cover' ? Math.max : Math.min)(W / w, H / h) * (b.zoom || 1)
-        const dw = b.fit === 'Stretch' ? W : w * scale,
-          dh = b.fit === 'Stretch' ? H : h * scale
-        ctx.drawImage(
-          el,
-          (W - dw) * (0.5 + (b.panX || 0)),
-          (H - dh) * (0.5 + (b.panY || 0)),
-          dw,
-          dh,
-        )
-      }
+    if (effects.includes(b.source)) {
+      const beats =
+        b.react && clock.tempo ? ((time - clock.beatAt) * clock.tempo) / 60000 : (t * p.bpm) / 60
+      pattern(ctx, b, t, ((beats % 1) + 1) % 1, time, s.name, receiver)
+    } else {
+      const el = playback(b, t, time, used, clock)
+      if (el.videoWidth || el.naturalWidth) ctx.drawImage(el, ...fit(el, b))
     }
     ctx.restore()
     if (s.mask?.length >= 3) {
@@ -373,7 +399,7 @@ export function renderer(canvas, getURL, makePatterns) {
       receiver ? gl.STATIC_DRAW : gl.STREAM_DRAW,
     )
   }
-  return function draw(p, time, output = 0, level = 0, editing = false) {
+  return function draw(p, time, output = 0, level = 0, editing = false, clock = {}) {
     const scene = p.scenes[p.active],
       used = new Set(),
       elapsed = Math.max(0, (time - p.start) / 1000)
@@ -403,7 +429,25 @@ export function renderer(canvas, getURL, makePatterns) {
         const range = ranges.get(s)
         let count = range.count
         const tex = generated && generated.get(s)
-        if (tex) {
+        gl.uniform4f(crop, 1, 1, 0, 0)
+        if (
+          !effects.includes(b.source) &&
+          !b.span &&
+          !s.mask?.length &&
+          (!s.shape || s.shape === 'Quad')
+        ) {
+          // One hardware video upload for every surface sharing this clip.
+          const el = playback(b, t, time, used, clock)
+          if (!(el.videoWidth || el.naturalWidth) || el.readyState < 2) continue
+          const [x, y, w, h] = fit(el, b)
+          gl.uniform4f(crop, W / w, H / h, -x / w, -y / h)
+          el.texture ??= texture()
+          gl.bindTexture(gl.TEXTURE_2D, el.texture)
+          if (el.uploaded !== (el.currentTime ?? 0)) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el)
+            el.uploaded = el.currentTime ?? 0
+          }
+        } else if (tex) {
           gl.bindTexture(gl.TEXTURE_2D, tex)
           // Keep painter order. Adjacent quads with identical uniforms can
           // share one draw because their vertices are already contiguous.
@@ -445,17 +489,19 @@ export function renderer(canvas, getURL, makePatterns) {
           ])
           const animated = b.source !== 'Grid' && b.source !== 'Solid'
           if (key !== layer.key || (animated && (!editing || Math.abs(time - layer.time) >= 125))) {
-            paint(p, s, b, t, time, used)
+            paint(p, s, b, t, time, used, clock)
             layer.key = key
             layer.time = time
           }
         } else {
           gl.bindTexture(gl.TEXTURE_2D, scratch)
-          paint(p, s, b, t, time, used)
+          paint(p, s, b, t, time, used, clock)
         }
         gl.uniform1f(
           opacity,
-          (b.opacity ?? 1) * (b.react ? 0.25 + 0.75 * level : 1) * Math.min(1, brightness),
+          (b.opacity ?? 1) *
+            (b.react ? (b.beats ? 0.72 + 0.28 * level : 0.25 + 0.75 * level) : 1) *
+            Math.min(1, brightness),
         )
         gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)
         gl.uniform1i(multiply, b.blend === 'Multiply' ? 1 : 0)
@@ -463,12 +509,17 @@ export function renderer(canvas, getURL, makePatterns) {
         else gl.blendFunc(gl.SRC_ALPHA, b.blend === 'Add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA)
         gl.drawArrays(gl.TRIANGLES, range.start, count)
       }
+    let playing = 0
     for (const [key, el] of assets)
       if (!used.has(el)) {
+        if (el.texture) gl.deleteTexture(el.texture)
         el.pause?.()
         el.removeAttribute('src')
         el.load?.()
         assets.delete(key)
+      } else if (el.play && !el.paused && el.readyState >= 2 && el.currentTime > 0) {
+        playing++
       }
+    return playing
   }
 }

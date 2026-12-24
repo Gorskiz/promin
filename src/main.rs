@@ -28,7 +28,7 @@ struct Show {
     doc: Mutex<V>,
     qr: Mutex<String>,
     media: String,
-    meter: Mutex<(u64, f32)>,
+    meter: Mutex<live::Meter>,
     encoder: Mutex<()>,
 }
 fn bad(e: impl ToString) -> Error {
@@ -152,9 +152,9 @@ async fn read(State(s): State<Shared>) -> Json<V> {
     }
     let mut status = read_json(&s.dir, "cast.json");
     s.live.lock().await.status(&mut status);
-    let (seen, value) = *s.meter.lock().await;
+    let meter = s.meter.lock().await.at(t);
     Json(
-        json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":if t.saturating_sub(seen)<600{value}else{0.0}}),
+        json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
     )
 }
 async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
@@ -268,7 +268,7 @@ async fn osc(s: Shared, sock: tokio::net::UdpSocket) {
         if let ("/promin/level", Some(rosc::OscType::Float(f))) = (m.addr.as_str(), m.args.first())
         {
             if f.is_finite() {
-                *s.meter.lock().await = (now(), f.clamp(0., 1.));
+                *s.meter.lock().await = live::Meter::new(now(), *f, &V::Null);
             }
             continue;
         }
@@ -342,7 +342,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         doc: Mutex::new(doc),
         qr: Mutex::new(qr),
         media: media.clone(),
-        meter: Mutex::new((0, 0.)),
+        meter: Mutex::new(live::Meter::default()),
         encoder: Mutex::new(()),
     });
     if let Ok(addr) = std::env::var("PROMIN_OSC") {
@@ -381,6 +381,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
                     include_str!("../web/engine.js"),
+                )
+            }),
+        )
+        .route(
+            "/beat.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/beat.js"),
                 )
             }),
         )
