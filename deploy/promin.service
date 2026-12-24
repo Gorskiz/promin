@@ -1,0 +1,23 @@
+[Unit]
+Description=Promin projection controller
+After=network-online.target
+Wants=network-online.target promin-cast.service
+StartLimitIntervalSec=0
+
+[Service]
+User=promin
+StateDirectory=promin
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/promin
+Environment=PROMIN_DATA=/var/lib/promin
+EnvironmentFile=-/etc/default/promin
+ExecStart=/bin/sh -ec 'addr=$(hostname -I | cut -d" " -f1); exec /opt/promin/promin "$${PROMIN_IP:-$$addr}"'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1003 @@
+import { renderer, defaults, valid, warp, effects, W, H, full } from './engine.js'
+const $ = (id) => document.getElementById(id),
+  el = (tag, parent, text) => {
+    const n = document.createElement(tag)
+    if (text != null) n.textContent = text
+    parent.append(n)
+    return n
+  }
+const button = (p, label, fn, on = false) => {
+  const b = el('button', p, label)
+  b.classList.toggle('on', on)
+  b.onclick = fn
+  return b
+}
+const row = (p) => {
+  const d = el('div', p)
+  d.className = 'row'
+  return d
+}
+const copy = structuredClone,
+  clamp = (x) => Math.min(1, Math.max(0, x))
+const stage = $('screen'),
+  svg = $('handles'),
+  side = $('inspector'),
+  list = $('list'),
+  content = $('content'),
+  panel = $('panel')
+const output = Number(new URLSearchParams(location.search).get('output')) || 0
+let view = output || 1,
+  mode = 'map',
+  sel = 0,
+  corner = 0,
+  masking = false,
+  snap = true,
+  all = false,
+  zoom = 1,
+  drag,
+  offset = 0,
+  cast,
+  media,
+  p
+let recording = false,
+  dirty = false,
+  saving = false,
+  conflict = false,
+  level = 0,
+  audio,
+  history = [],
+  future = [],
+  timer,
+  noticeTimer
+const scene = () => p.scenes[p.active],
+  surface = () => p.surfaces[sel],
+  layer = () => scene().layers[surface().id],
+  now = () => Date.now() + offset
+function say(msg) {
+  const n = $('notice')
+  ;(panel.open ? content : document.body).append(n)
+  n.textContent = msg
+  n.hidden = false
+  clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => {
+    n.hidden = true
+    document.body.append(n)
+  }, 5000)
+}
+async function request(path, data) {
+  const response = await fetch(
+    path,
+    data === undefined
+      ? { cache: 'no-store' }
+      : data instanceof Blob
+        ? { method: 'POST', body: data }
+        : {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+          },
+  )
+  if (!response.ok) {
+    if (response.status === 409) conflict = true
+    throw Error(await response.text())
+  }
+  return response.json()
+}
+window.addEventListener('unhandledrejection', (e) => say(e.reason.message))
+function queue() {
+  dirty = true
+  $('saved').textContent = 'Saving…'
+  clearTimeout(timer)
+  timer = setTimeout(save, 90)
+}
+async function save() {
+  if (saving || !dirty || conflict) return
+  saving = true
+  dirty = false
+  try {
+    p.rev = await request('state', p)
+    $('saved').textContent = 'Saved'
+  } catch (e) {
+    dirty = true
+    $('saved').textContent = conflict ? 'Conflict' : 'Offline'
+    say(e.message)
+  } finally {
+    saving = false
+    if (dirty && !conflict) timer = setTimeout(save, 1500)
+  }
+}
+function remember() {
+  history.push(copy(p))
+  future = []
+}
+function change(fn, geometry = false) {
+  if (recording) return
+  remember()
+  fn()
+  if (geometry) invalidate(true)
+  ui()
+  queue()
+}
+function invalidate(every = false) {
+  for (const c of every ? p.scenes : [scene()]) delete c.renders
+  if (every) delete p.grids
+}
+function restore(from, to) {
+  if (!from.length || recording) return
+  to.push(copy(p))
+  p = { ...from.pop(), rev: p.rev }
+  sel = 0
+  masking = false
+  ui()
+  queue()
+}
+let polling = false
+async function poll() {
+  if (polling) return
+  polling = true
+  try {
+    const start = Date.now(),
+      s = await request('state')
+    offset = s.now - (Date.now() + start) / 2
+    cast = s.cast
+    media = s.media
+    if (!audio) level = s.level || 0
+    if (!p) {
+      p = s.project.version ? s.project : defaults()
+      if (!s.project.version && !output) queue()
+    } else if (!dirty && !saving && !drag && !recording && s.project.rev > p.rev) {
+      p = s.project
+      sel = Math.min(sel, p.surfaces.length - 1)
+      history = []
+      future = []
+      ui()
+    }
+    if (panel.open && $('devices')) devices()
+  } catch (e) {
+    $('saved').textContent = 'Offline'
+    if (!p) throw e
+  } finally {
+    polling = false
+  }
+}
+await poll()
+const draw = renderer(stage, (file) => media + '/' + file)
+if (output) {
+  document.body.className = 'output'
+  stage.onclick = () => stage.requestFullscreen()
+}
+let last = 0,
+  captureProject
+function frame(time) {
+  requestAnimationFrame(frame)
+  if (time - last < 30) return
+  last = time
+  if (audio) {
+    const a = new Uint8Array(audio.frequencyBinCount)
+    audio.getByteFrequencyData(a)
+    level = Math.min(1, a.slice(0, 32).reduce((v, x) => v + x, 0) / 3200)
+  }
+  draw(captureProject || p, now(), view, level)
+}
+requestAnimationFrame(frame)
+setInterval(poll, output ? 180 : 850)
+function field(label, obj, key, type = 'text', options = [], geometry = false, parent = side) {
+  const l = el('label', parent, label),
+    input = el(type === 'select' ? 'select' : 'input', l)
+  if (type === 'select')
+    for (const item of options) {
+      const [v, name] = Array.isArray(item) ? item : [item, item]
+      input.add(new Option(name, v))
+    }
+  else input.type = type
+  if (type === 'range' || type === 'number') {
+    ;[input.min, input.max, input.step] = options
+  }
+  input.value = obj[key] ?? (type === 'select' ? input.options[0].value : key === 'output' ? 0 : '')
+  if (type === 'range')
+    input.oninput = () => (l.firstChild.textContent = label + ' · ' + input.value)
+  input.onchange = () => {
+    const value = ['range', 'number'].includes(type)
+      ? Math.min(+input.max, Math.max(+input.min, +input.value))
+      : input.value
+    change(() => {
+      obj[key] = value
+      if (key !== 'name' && obj !== p) invalidate(geometry)
+    }, geometry)
+  }
+  return input
+}
+function toggle(box, title, obj, key, geo = false) {
+  return button(
+    box,
+    title,
+    () =>
+      change(() => {
+        obj[key] = !obj[key]
+        if (obj !== p) invalidate(geo)
+      }, geo),
+    obj[key],
+  )
+}
+function go(i) {
+  change(() => {
+    p.active = (i + p.scenes.length) % p.scenes.length
+    p.start = now()
+    p.grid = false
+    p.solo = null
+  })
+}
+function addSurface(duplicate) {
+  change(() => {
+    const id = 's' + Date.now(),
+      s = duplicate
+        ? copy(surface())
+        : { points: copy(full).map(([x, y]) => [0.25 + x * 0.5, 0.25 + y * 0.5]) }
+    s.id = id
+    s.name = 'Surface ' + (p.surfaces.length + 1)
+    s.locked = false
+    if (duplicate) s.points = s.points.map(([x, y]) => [x * 0.94 + 0.055, y * 0.94 + 0.05])
+    for (const c of p.scenes)
+      c.layers[id] = duplicate
+        ? copy(c.layers[surface().id])
+        : { source: 'Contour', color: '#f79b76' }
+    sel = p.surfaces.push(s) - 1
+    mode = 'map'
+    masking = false
+  }, true)
+}
+function move(dx, dy, whole = false) {
+  const targets = all
+    ? p.surfaces.filter((s) => !s.locked && (!surface().group || surface().group === s.group))
+    : [surface()]
+  const next = targets.map((s) =>
+    s.points.map(([x, y], i) => (whole || all || corner === i ? [x + dx, y + dy] : [x, y])),
+  )
+  if (!surface().locked && next.every(valid)) {
+    targets.forEach((s, i) => (s.points = next[i]))
+    return true
+  }
+  return false
+}
+function mapTools(s) {
+  field('Surface name', s, 'name')
+  const line = row(side)
+  toggle(line, 'Lock', s, 'locked')
+  toggle(line, 'Hide', s, 'hidden', true)
+  button(
+    line,
+    'Solo',
+    () => change(() => (p.solo = p.solo === s.id ? null : s.id)),
+    p.solo === s.id,
+  )
+  if (s.locked) return
+  button(side, 'Realign room', realign)
+  const arrows = row(side)
+  for (const [i, label] of ['1', '2', '3', '4'].entries())
+    button(
+      arrows,
+      label,
+      () => {
+        corner = i
+        ui()
+      },
+      corner === i,
+    )
+  const steps = row(side)
+  for (const [label, x, y] of [
+    ['←', -1, 0],
+    ['↑', 0, -1],
+    ['↓', 0, 1],
+    ['→', 1, 0],
+  ])
+    button(steps, label, () => change(() => move(x / W, y / H), true))
+  field('Shape', s, 'shape', 'select', ['Quad', 'Triangle', 'Ellipse'], true)
+  const controls = row(side)
+  button(
+    controls,
+    masking ? 'Done' : 'Draw mask',
+    () => {
+      masking = !masking
+      ui()
+    },
+    masking,
+  )
+  if (s.mask?.length) {
+    toggle(controls, 'Cut out', s, 'cut', true)
+    toggle(controls, 'Curve', s, 'round', true)
+    button(controls, 'Clear', () => change(() => (s.mask = []), true))
+  }
+  field('Group · move together', s, 'group')
+  field('Projector · 0 for all', s, 'output', 'number', [0, 8, 1], true)
+  for (const k of ['bendX', 'bendY', 'left', 'right', 'top', 'bottom']) {
+    s[k] ??= 0
+    field(
+      k.startsWith('bend') ? 'Mesh ' + k.at(-1) : 'Blend ' + k,
+      s,
+      k,
+      'range',
+      [k.startsWith('bend') ? -0.25 : 0, 0.25, 0.005],
+      true,
+    )
+  }
+  const r = row(side)
+  button(r, 'Duplicate', () => addSurface(true))
+  button(r, 'Remove', () =>
+    change(() => {
+      p.surfaces.splice(sel, 1)
+      for (const c of p.scenes) delete c.layers[s.id]
+      p.solo = null
+      sel = 0
+    }, true),
+  ).disabled = p.surfaces.length === 1
+}
+function dateField(label, obj, key) {
+  const l = el('label', side, label),
+    i = el('input', l)
+  i.type = 'datetime-local'
+  if (obj[key])
+    i.value = new Date(obj[key] - new Date(obj[key]).getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16)
+  i.onchange = () =>
+    change(() => {
+      obj[key] = i.value ? +new Date(i.value) : null
+      if (key === 'until') invalidate()
+    })
+}
+function createTools(b) {
+  field('Source', b, 'source', 'select', [...effects, ...p.assets.map((a) => [a.file, a.name])])
+  button(side, 'Import media', () => $('upload').click())
+  if (effects.includes(b.source)) {
+    field('Ink', b, 'color', 'color')
+    if (b.source === 'Countdown') dateField('Countdown target', b, 'until')
+  } else {
+    field('Fit', b, 'fit', 'select', ['Contain', 'Cover', 'Stretch'])
+    for (const key of ['zoom', 'panX', 'panY']) {
+      b[key] ??= key === 'zoom' ? 1 : 0
+      field(key, b, key, 'range', key === 'zoom' ? [1, 5, 0.05] : [-0.5, 0.5, 0.01])
+    }
+  }
+  field('Blend mode', b, 'blend', 'select', ['Normal', 'Add', 'Multiply'])
+  b.opacity ??= 1
+  b.speed ??= 1
+  field('Opacity', b, 'opacity', 'range', [0, 1, 0.01])
+  field('Speed', b, 'speed', 'range', [0.25, 4, 0.05])
+  const r = row(side)
+  toggle(r, 'Span', b, 'span')
+  toggle(r, 'Audio reactive', b, 'react')
+  if (b.react)
+    button(side, audio ? 'Disable microphone' : 'Enable microphone', async () => {
+      if (audio) {
+        audio.mic.getTracks().forEach((t) => t.stop())
+        await audio.context.close()
+        audio = null
+        ui()
+        return
+      }
+      if (!navigator.mediaDevices) return say('Microphone needs localhost or HTTPS.')
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true }),
+        ac = new AudioContext()
+      audio = ac.createAnalyser()
+      audio.mic = mic
+      ac.createMediaStreamSource(mic).connect(audio)
+      ui()
+    })
+  button(side, 'Apply across surfaces', () =>
+    change(() => {
+      for (const s of p.surfaces) scene().layers[s.id] = copy(b)
+      invalidate()
+    }),
+  )
+}
+function performTools() {
+  el('p', side, 'Next · ' + p.scenes[(p.active + 1) % p.scenes.length].name)
+  field('Scene name', scene(), 'name')
+  field('Beats per minute', p, 'bpm', 'number', [30, 240, 1], true)
+  p.intensity ??= 1
+  field('Master brightness', p, 'intensity', 'range', [0, 1, 0.01], true)
+  field('Seconds per scene', p, 'seconds', 'number', [2, 86400, 1])
+  button(
+    side,
+    p.auto ? 'Stop playlist' : 'Start playlist',
+    () =>
+      change(() => {
+        p.start = now()
+        p.auto = !p.auto
+      }),
+    p.auto,
+  )
+  dateField('Schedule once · local time', scene(), 'at')
+  button(side, 'Remove scene', () =>
+    change(() => {
+      p.scenes.splice(p.active, 1)
+      p.active = 0
+      p.start = now()
+    }),
+  ).disabled = p.scenes.length === 1
+}
+function ui() {
+  if (output) return
+  side.replaceChildren()
+  list.replaceChildren()
+  $('room').textContent = p.name
+  for (const k of ['map', 'create', 'perform']) $(k).classList.toggle('on', mode === k)
+  for (const [id, v] of Object.entries({ all, grid: p.grid, black: p.black, snap }))
+    $(id).classList.toggle('on', !!v)
+  $('undo').disabled = !history.length
+  $('redo').disabled = !future.length
+  for (const id of ['grid', 'snap', 'all', 'zoom']) $(id).hidden = mode === 'perform'
+  $('black').textContent = p.black ? 'Restore' : 'Blackout'
+  $('hint').textContent = masking
+    ? 'Tap inside the surface to place mask points'
+    : mode === 'perform'
+      ? 'Geometry protected · ' + scene().name
+      : surface().locked
+        ? 'Locked'
+        : all
+          ? 'Move unlocked surfaces together'
+          : 'Drag a corner or move the surface'
+  el('h2', list, mode === 'perform' ? 'Running order' : 'Surfaces')
+  if (mode === 'perform') {
+    p.scenes.forEach((c, i) =>
+      button(list, c.name, () => go(i), i === p.active).classList.add('item'),
+    )
+  } else {
+    button(list, '＋ Surface', () => addSurface(false))
+    p.surfaces.forEach((s, i) => {
+      const b = button(
+        list,
+        '',
+        () => {
+          sel = i
+          masking = false
+          ui()
+        },
+        sel === i,
+      )
+      b.classList.add('item')
+      const dot = el('i', b)
+      dot.className = 'swatch'
+      dot.style.backgroundColor = scene().layers[s.id].color
+      el('span', b, s.name)
+      el('small', b, s.hidden ? 'Hidden' : s.locked ? 'Lock' : String(i + 1))
+    })
+    const r = row(list)
+    for (const [label, d] of [
+      ['Raise', 1],
+      ['Lower', -1],
+    ])
+      button(r, label, () =>
+        change(() => {
+          const a = p.surfaces
+          a.splice(sel + d, 0, a.splice(sel, 1)[0])
+          sel += d
+        }, true),
+      ).disabled = !p.surfaces[sel + d]
+    el('hr', list)
+    el('p', list, 'Geometry is shared by every scene.')
+  }
+  el('h2', side, mode === 'perform' ? 'Playback' : mode === 'map' ? 'Geometry' : surface().name)
+  if (mode === 'map') mapTools(surface())
+  else if (mode === 'create') createTools(layer())
+  else performTools()
+  const strip = $('scenes'),
+    scroll = strip.scrollLeft
+  strip.replaceChildren()
+  p.scenes.forEach((s, i) => {
+    const b = button(strip, '', () => go(i), p.active === i),
+      c = el('canvas', b)
+    c.width = 112
+    c.height = 63
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = 'black'
+    ctx.fillRect(0, 0, 112, 63)
+    for (const surf of p.surfaces) {
+      if (surf.hidden) continue
+      ctx.beginPath()
+      surf.points.forEach(([x, y]) => ctx.lineTo(x * 112, y * 63))
+      ctx.closePath()
+      ctx.strokeStyle = s.layers[surf.id].color || '#fff'
+      ctx.stroke()
+      ctx.globalAlpha = 0.38
+      ctx.fillStyle = ctx.strokeStyle
+      ctx.fill()
+      ctx.globalAlpha = 1
+    }
+    if (i === p.active)
+      requestAnimationFrame(() => {
+        if (!p.black) ctx.drawImage(stage, 0, 0, 112, 63)
+      })
+    el('span', b, s.name + (s.renders?.[view] ? ' ✓' : ''))
+  })
+  strip.scrollLeft = scroll
+  overlay()
+}
+function overlay() {
+  svg.replaceChildren()
+  if (mode === 'perform' || p.black || output) return
+  const size = W / (svg.getBoundingClientRect().width || W)
+  function node(kind, attrs) {
+    const n = document.createElementNS(svg.namespaceURI, kind)
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v)
+    svg.append(n)
+    return n
+  }
+  p.surfaces.forEach((s, i) => {
+    if (s.hidden || (s.output && s.output !== view)) return
+    const a = node('polygon', {
+      points: s.points.map(([x, y]) => [x * W, y * H].join(',')).join(' '),
+      stroke: i === sel ? '#a5caff' : '#ffffff88',
+      'stroke-width': size * 1.5,
+      fill: 'transparent',
+    })
+    a.dataset.index = i
+  })
+  const s = surface()
+  if (s.hidden || (s.output && s.output !== view) || s.locked) return
+  const project = warp(s.points)
+  if (masking && s.mask?.length)
+    node('polygon', {
+      points: s.mask
+        .map(([x, y]) => {
+          const [u, v] = project(x, y)
+          return [u * W, v * H].join(',')
+        })
+        .join(' '),
+      stroke: '#ffab88',
+      'stroke-width': 2 * size,
+      fill: '#ffa07022',
+    })
+  s.points.forEach(([x, y], i) => {
+    const circle = node('circle', {
+      cx: x * W,
+      cy: y * H,
+      r: size * 10,
+      fill: i === corner ? '#a3c9ff' : 'white',
+      stroke: '#20324b',
+      'stroke-width': size * 1.5,
+    })
+    circle.dataset.corner = i
+    node('text', {
+      x: x * W,
+      y: y * H + size * 4,
+      'font-size': 12 * size,
+      'text-anchor': 'middle',
+      'pointer-events': 'none',
+      fill: '#091426',
+    }).textContent = i + 1
+  })
+}
+function point(e) {
+  const r = svg.getBoundingClientRect()
+  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]
+}
+function invert(s, x, y) {
+  const f = warp(s.points)
+  let u = 0.5,
+    v = 0.5
+  for (let i = 0; i < 12; i++) {
+    const [a, b] = f(u, v),
+      [c, d] = f(u + 0.001, v),
+      [e, g] = f(u, v + 0.001),
+      det = (c - a) * (g - b) - (d - b) * (e - a)
+    u += (0.001 * ((x - a) * (g - b) - (y - b) * (e - a))) / det
+    v += (0.001 * ((y - b) * (c - a) - (x - a) * (d - b))) / det
+  }
+  return [u, v]
+}
+svg.onpointerdown = (e) => {
+  if (mode === 'perform' || recording || drag || p.black) return
+  const [x, y] = point(e)
+  if (masking) {
+    const s = surface(),
+      pt = invert(s, x, y)
+    if (pt.every((v) => v >= 0 && v <= 1))
+      change(() => {
+        s.mask ??= []
+        s.mask.push(pt)
+      }, true)
+    return
+  }
+  const data = e.target.dataset
+  if (data.index !== undefined) sel = +data.index
+  else if (data.corner === undefined) return
+  if (surface().locked) {
+    ui()
+    return
+  }
+  if (data.corner !== undefined) corner = +data.corner
+  drag = { x, y, whole: data.corner === undefined, initial: copy(p) }
+  svg.setPointerCapture(e.pointerId)
+  overlay()
+}
+svg.onpointermove = (e) => {
+  if (!drag) return
+  let [x, y] = point(e)
+  if (!drag.whole && !all) {
+    const targets = p.surfaces
+      .filter((s) => s !== surface())
+      .flatMap((s) => s.points)
+      .concat(full, [[0.5, 0.5]])
+    const tol = 7 / svg.getBoundingClientRect().width
+    if (snap) {
+      for (const [u, v] of targets) {
+        if (Math.abs(x - u) < tol) x = u
+        if (Math.abs(y - v) < (tol * W) / H) y = v
+      }
+    }
+    const [a, b] = surface().points[corner]
+    move(clamp(x) - a, clamp(y) - b)
+    const lens = $('lens'),
+      ctx = lens.getContext('2d')
+    lens.hidden = false
+    lens.style.left = x < 0.5 ? 'auto' : '8px'
+    lens.style.right = x < 0.5 ? '8px' : 'auto'
+    ctx.fillStyle = '#050608'
+    ctx.fillRect(0, 0, 148, 108)
+    ctx.drawImage(stage, x * W - 37, y * H - 27, 74, 54, 0, 0, 148, 108)
+    ctx.fillStyle = 'white'
+    ctx.fillRect(74, 0, 1, 108)
+    ctx.fillRect(0, 54, 148, 1)
+  } else if (move(x - drag.x, y - drag.y, true)) {
+    drag.x = x
+    drag.y = y
+  }
+  overlay()
+}
+svg.onlostpointercapture = () => {
+  if (!drag) return
+  if (JSON.stringify(p.surfaces) !== JSON.stringify(drag.initial.surfaces)) {
+    history.push(drag.initial)
+    future = []
+    invalidate(true)
+    queue()
+  }
+  drag = null
+  $('lens').hidden = true
+  ui()
+}
+window.onresize = overlay
+for (const k of ['map', 'create', 'perform'])
+  $(k).onclick = () => {
+    mode = k
+    masking = false
+    all = false
+    ui()
+  }
+$('undo').onclick = () => restore(history, future)
+$('redo').onclick = () => restore(future, history)
+$('snap').onclick = () => {
+  snap = !snap
+  ui()
+}
+$('all').onclick = () => {
+  all = !all
+  ui()
+}
+$('zoom').onclick = () => {
+  zoom = zoom === 1 ? 2 : 1
+  $('zoom').textContent = zoom + '×'
+  const [x, y] = surface().points[corner]
+  $('frame').style.transform =
+    'scale(' +
+    zoom +
+    ') translate(' +
+    (zoom === 1 ? 0 : (0.5 - x) * 50) +
+    '%,' +
+    (zoom === 1 ? 0 : (0.5 - y) * 50) +
+    '%)'
+  overlay()
+}
+$('grid').onclick = () => change(() => (p.grid = !p.grid))
+$('full').onclick = () => stage.requestFullscreen()
+$('black').onclick = () => change(() => (p.black = !p.black))
+$('addScene').onclick = () =>
+  change(() => {
+    const c = copy(scene())
+    c.name = 'Scene ' + (p.scenes.length + 1)
+    delete c.at
+    p.active = p.scenes.push(c) - 1
+    p.start = now()
+    mode = 'create'
+  })
+$('go').onclick = () => go(p.active + 1)
+$('back').onclick = () => go(p.active - 1)
+window.onkeydown = (e) => {
+  if (output || panel.open || recording || ['INPUT', 'SELECT'].includes(e.target.tagName)) return
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault()
+    $(e.shiftKey ? 'redo' : 'undo').click()
+  }
+  if (mode === 'perform' && e.key === 'Enter' && e.target === document.body) $('go').click()
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+  if (mode !== 'perform' && dir) {
+    e.preventDefault()
+    const k = e.shiftKey ? 10 : 1
+    change(() => move((dir[0] * k) / W, (dir[1] * k) / H), true)
+  }
+}
+function dialog(title) {
+  if ($('notice')?.parentNode === content) document.body.append($('notice'))
+  $('dialogTitle').textContent = title
+  content.replaceChildren()
+  panel.showModal()
+}
+function realign() {
+  dialog('Realign room')
+  el(
+    'p',
+    content,
+    'Drag the four corners of the full projection to their new positions. This adjusts every surface, including locked surfaces. Prepare Cast clips again afterward.',
+  )
+  const photo = el('input', content)
+  photo.type = 'file'
+  photo.accept = 'image/*'
+  el('p', content, 'Optional local reference photo. Crop it to the projector frame first.')
+  const pad = el('canvas', content)
+  pad.width = W
+  pad.height = H
+  pad.style = 'width:100%;touch-action:none;background:black'
+  const ctx = pad.getContext('2d'),
+    guide = new Image(),
+    q = copy(full)
+  let handle = -1
+  function paint() {
+    ctx.drawImage(guide.naturalWidth ? guide : stage, 0, 0, W, H)
+    const f = warp(q)
+    for (const ring of [full, ...p.surfaces.map((s) => s.points)]) {
+      ctx.beginPath()
+      for (const point of ring) {
+        const [x, y] = f(...point)
+        ctx.lineTo(x * W, y * H)
+      }
+      ctx.closePath()
+      ctx.strokeStyle = '#a3c9ff'
+      ctx.lineWidth = 6
+      ctx.stroke()
+    }
+    for (const [x, y] of q) {
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(x * W - 25, y * H - 25, 50, 50)
+    }
+  }
+  guide.onload = () => {
+    URL.revokeObjectURL(guide.src)
+    paint()
+  }
+  photo.onchange = () => {
+    if (photo.files[0]) guide.src = URL.createObjectURL(photo.files[0])
+  }
+  const pos = (e) => [clamp(e.offsetX / pad.clientWidth), clamp(e.offsetY / pad.clientHeight)]
+  pad.onpointerdown = (e) => {
+    const [x, y] = pos(e)
+    handle = q.findIndex(([a, b]) => Math.hypot(a - x, b - y) < 0.15)
+    pad.setPointerCapture(e.pointerId)
+  }
+  pad.onpointermove = (e) => {
+    if (handle >= 0) {
+      const old = q[handle]
+      q[handle] = pos(e)
+      if (!valid(q)) q[handle] = old
+      paint()
+    }
+  }
+  pad.onlostpointercapture = () => (handle = -1)
+  paint()
+  button(content, 'Apply to all scenes', () => {
+    const f = warp(q),
+      points = p.surfaces.map((s) =>
+        s.points.map((v) =>
+          f(...v)
+            .slice(0, 2)
+            .map(clamp),
+        ),
+      )
+    if (!points.every(valid)) return say('Correction too narrow for one or more surfaces.')
+    change(() => p.surfaces.forEach((s, i) => (s.points = points[i])), true)
+    panel.close()
+  })
+}
+$('room').onclick = () => {
+  dialog('Room project')
+  field('Name', p, 'name', 'text', [], false, content)
+  const r = row(content)
+  button(r, 'Export layout', () => {
+    const a = document.createElement('a')
+    a.download = 'promin.json'
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(p, null, 2)]))
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+  })
+  button(r, 'Open layout', () => $('load').click())
+  el(
+    'p',
+    content,
+    'Layouts reference this server’s media library. Keep the media folder when moving a show.',
+  )
+  button(content, 'New room', () => {
+    if (confirm('Start a new layout? Export this room first to keep a copy.')) {
+      change(() => {
+        p = { ...defaults(), rev: p.rev, assets: p.assets }
+        sel = 0
+      })
+      panel.close()
+    }
+  })
+  el('hr', content)
+  el('h3', content, 'Pair a controller')
+  el('img', content).src = 'pair.svg'
+  el('p', content, 'Scan on a trusted network. Anyone with this link can edit the show.')
+}
+$('load').onchange = async (e) => {
+  const doc = JSON.parse(await e.target.files[0].text())
+  e.target.value = ''
+  if (
+    doc.version !== 1 ||
+    !doc.surfaces?.length ||
+    !doc.scenes?.[doc.active] ||
+    !doc.surfaces.every(
+      (s) => valid(s.points) && doc.scenes.every((c) => typeof c.layers[s.id]?.source === 'string'),
+    ) ||
+    !Array.isArray(doc.assets)
+  )
+    return say('Invalid room layout')
+  for (const a of doc.assets)
+    if (
+      !/^\d+\.(mp4|webm|png|jpg|jpeg|webp)$/.test(a.file) ||
+      !(await fetch(media + '/' + a.file, { method: 'HEAD' })).ok
+    )
+      return say('Missing media · ' + a.name)
+  change(() => {
+    p = { ...doc, rev: p.rev }
+    sel = 0
+  })
+  panel.close()
+}
+$('upload').onchange = async (e) => {
+  for (const f of e.target.files) {
+    say('Uploading ' + f.name)
+    const file = await request('upload/' + f.name.split('.').pop().toLowerCase(), f)
+    change(() => {
+      p.assets.push({ file, name: f.name })
+      layer().source = file
+      invalidate()
+    })
+  }
+  e.target.value = ''
+}
+async function bake(seconds, b, batch = false) {
+  if (recording || p.black || p.auto || p.solo || (p.grid && batch))
+    return say('Disable blackout, grid, solo and playlist before recording.')
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported('video/webm;codecs=vp8'))
+    return say('Use Chrome or Edge to prepare clips.')
+  const index = view,
+    label = b.textContent
+  recording = true
+  for (const control of panel.querySelectorAll('select,button')) control.disabled = true
+  try {
+    for (const active of batch ? p.scenes.map((_, i) => i) : [p.active]) {
+      const c = p.scenes[active]
+      captureProject = { ...p, active, start: now() }
+      b.textContent = 'Loading ' + c.name
+      await new Promise((r) => setTimeout(r, 700))
+      const file = await recordClip(p.grid ? 3 : seconds, b)
+      if (p.grid) {
+        p.grids ??= {}
+        p.grids[index] = file
+      } else {
+        c.renders ??= {}
+        c.renders[index] = file
+      }
+    }
+    queue()
+    ui()
+    say('Prepared for output ' + index)
+  } finally {
+    captureProject = null
+    recording = false
+    b.textContent = label
+    for (const control of panel.querySelectorAll('select,button')) control.disabled = false
+  }
+}
+async function recordClip(seconds, b) {
+  const stream = stage.captureStream(30),
+    chunks = []
+  try {
+    const rec = new MediaRecorder(stream, {
+      mimeType: 'video/webm;codecs=vp8',
+      videoBitsPerSecond: 5500000,
+    })
+    const done = new Promise((ok, fail) => {
+      rec.ondataavailable = (e) => chunks.push(e.data)
+      rec.onstop = ok
+      rec.onerror = fail
+    })
+    rec.start(500)
+    for (let i = seconds; i > 0; i--) {
+      b.textContent = 'Recording ' + i + 's'
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    rec.stop()
+    await done
+    b.textContent = 'Encoding…'
+    return await request('upload/bake', new Blob(chunks, { type: 'video/webm' }))
+  } finally {
+    stream.getTracks().forEach((t) => t.stop())
+  }
+}
+const chosen = new Set()
+function devices() {
+  const box = $('devices')
+  box.replaceChildren()
+  if (!cast || now() - cast.updated > 18000)
+    return el('p', box, 'Cast worker offline or discovering receivers.')
+  if (!cast.devices.length) el('p', box, 'No receivers found. Check the network and rescan.')
+  for (const d of cast.devices) {
+    const l = el('label', box),
+      check = el('input', l)
+    check.type = 'checkbox'
+    check.checked = chosen.has(d.id)
+    check.onchange = () => (check.checked ? chosen.add(d.id) : chosen.delete(d.id))
+    el('span', l, d.name + ' · ' + d.state + (d.active ? ' · Output ' + d.output : ''))
+  }
+}
+$('deploy').onclick = () => {
+  dialog('Projection output')
+  const l = el('label', content, 'Projector'),
+    input = el('select', l)
+  for (let i = 1; i <= 8; i++) input.add(new Option('Output ' + i, i))
+  input.value = view
+  input.onchange = () => {
+    view = +input.value
+    overlay()
+  }
+  button(content, 'Open HDMI window ↗', () => window.open('?output=' + view, '_blank', 'noopener'))
+  el(
+    'p',
+    content,
+    'Move the window to your projector and tap it for fullscreen. It follows the current room.',
+  )
+  el('hr', content)
+  el('h3', content, 'Chromecast')
+  el(
+    'p',
+    content,
+    'Prepare a silent loop per scene and output. Keep this tab visible while recording. A checkmark marks prepared scenes.',
+  )
+  const length = el('select', content)
+  for (const i of [5, 15, 30, 60, 120]) length.add(new Option(i + ' sec', i))
+  const b = button(content, 'Prepare clip', () => bake(+length.value, b))
+  if (p.grid) b.textContent = 'Prepare grid'
+  else {
+    const batch = button(content, 'Prepare all scenes', () => bake(+length.value, batch, true))
+  }
+  el('div', content).id = 'devices'
+  devices()
+  const r = row(content)
+  for (const [label, action] of [
+    ['Cast', 'play'],
+    ['Pause', 'pause'],
+    ['Resume', 'resume'],
+    ['Stop', 'release'],
+    ['Rescan', 'scan'],
+  ])
+    button(r, label, async () => {
+      if (!chosen.size && action !== 'scan') return say('Select a receiver first.')
+      if (action === 'play' && !p.black && !(p.grid ? p.grids : scene().renders)?.[view])
+        return say('Prepare a clip for this output first.')
+      await save()
+      if (dirty || saving || conflict) return say('Wait for the room to save.')
+      await request('cast', { action, devices: [...chosen], output: view })
+      say('Command sent')
+    })
+  el(
+    'p',
+    content,
+    'Cast replaces current playback. Multiple receivers start independently. An unprepared scene holds the previous clip.',
+  )
+}
+panel.oncancel = (e) => {
+  if (recording) e.preventDefault()
+}
+if (!output) ui()

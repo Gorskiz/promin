@@ -1,235 +1,395 @@
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{StatusCode, header},
     response::Html,
     routing::{get, post},
 };
-use rust_cast::{
-    CastDevice,
-    channels::{
-        media::{Media, StreamType},
-        receiver::CastDeviceApp,
-    },
+use serde_json::{Value as V, json};
+use std::{
+    fs,
+    io::{self, Write},
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
-use tower_http::{cors::CorsLayer, services::ServeFile};
-
+use tokio::{io::AsyncWriteExt, sync::Mutex};
+use tower_http::{cors::CorsLayer, services::ServeDir};
+type Error = (StatusCode, String);
+type Api = Result<Json<V>, Error>;
+type Shared = Arc<Show>;
 struct Show {
-    source: PathBuf,
-    output: PathBuf,
-    host: String,
-    receiver: Option<Ipv4Addr>,
-    busy: Arc<tokio::sync::Mutex<()>>,
+    dir: PathBuf,
+    doc: Mutex<V>,
+    qr: String,
+    media: String,
+    meter: Mutex<(u64, f32)>,
+    encoder: Mutex<()>,
 }
-type Failure = (StatusCode, String);
-fn check(s: &Show, h: &HeaderMap) -> Result<(), Failure> {
-    if h.get("host").is_some_and(|v| v == s.host.as_str()) && h.contains_key("x-promin") {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::FORBIDDEN,
-            "Open the printed control URL.".into(),
-        ))
-    }
+fn bad(e: impl ToString) -> Error {
+    (StatusCode::BAD_REQUEST, e.to_string())
 }
-
-// Clockwise corners starting at top left. Reject folds and near-degenerate edges.
-fn filter(p: [f64; 8]) -> Option<String> {
-    if !p.iter().all(|x| (0.0..=1.0).contains(x)) {
-        return None;
-    }
-    for i in [0, 2, 4, 6] {
-        let j = (i + 2) % 8;
-        let k = (i + 4) % 8;
-        if (p[j] - p[i]) * (p[k + 1] - p[i + 1]) - (p[j + 1] - p[i + 1]) * (p[k] - p[i]) < 0.005 {
-            return None;
-        }
-    }
-    // FFmpeg expects bottom left before bottom right. Black edges extend outside the quad.
-    let points = [0, 2, 6, 4]
-        .map(|i| format!("{}:{}", p[i] * 1280., p[i + 1] * 720.))
-        .join(":");
-    Some(format!(
-        "fps=30,scale=1280:720,setsar=1,format=yuv420p,drawbox=color=black:t=4,perspective={points}:sense=destination"
-    ))
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
 }
-
-async fn render(
-    State(s): State<Arc<Show>>,
-    h: HeaderMap,
-    Json(points): Json<[f64; 8]>,
-) -> Result<&'static str, Failure> {
-    check(&s, &h)?;
-    let _lock = s
-        .busy
-        .try_lock()
-        .map_err(|_| (StatusCode::CONFLICT, "Busy".into()))?;
-    let vf = filter(points).ok_or((
-        StatusCode::BAD_REQUEST,
-        "Keep corners clockwise and separated.".into(),
-    ))?;
-    let tmp = s.output.with_file_name("next.mp4");
-    let status = tokio::process::Command::new("ffmpeg")
-        .kill_on_drop(true)
-        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
-        .arg(&s.source)
-        .args([
-            "-an",
-            "-vf",
-            &vf,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&tmp)
-        .status()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if !status.success() {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Render failed. Check server logs.".into(),
-        ));
-    }
-    tokio::fs::rename(tmp, &s.output)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok("Ready")
+fn token() -> String {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).expect("system randomness");
+    u128::from_le_bytes(bytes).to_string()
 }
-
-fn control(
-    ip: Ipv4Addr,
-    url: String,
-    action: String,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let d = CastDevice::connect_without_host_verification(ip.to_string(), 8009)?;
-    d.connection.connect("receiver-0")?;
-    let app = if action == "cast" {
-        d.receiver
-            .launch_app(&CastDeviceApp::DefaultMediaReceiver)?
-    } else {
-        d.receiver
-            .get_status()?
-            .applications
-            .into_iter()
-            .find(|a| a.app_id == "CC1AD845")
-            .ok_or("Cast the clip first.")?
-    };
-    let id = app.transport_id;
-    d.connection.connect(id.clone())?;
-    if action == "cast" {
-        let media = Media {
-            content_id: url,
-            stream_type: StreamType::Buffered,
-            content_type: "video/mp4".into(),
-            metadata: None,
-            duration: None,
-        };
-        let status = d.media.load(id, app.session_id, &media)?;
-        let entry = status.entries.first().ok_or("No media status")?;
-        return Ok(format!("{:?}", entry.player_state));
-    }
-    let session = d
-        .media
-        .get_status(id.clone(), None)?
-        .entries
-        .into_iter()
-        .find(|e| e.media.as_ref().is_some_and(|m| m.content_id == url))
-        .ok_or("No Promin clip playing.")?;
-    let entry = if action == "pause" {
-        d.media.pause(id, session.media_session_id)?
-    } else {
-        d.media.play(id, session.media_session_id)?
-    };
-    Ok(format!("{:?}", entry.player_state))
-}
-
-async fn cast(
-    State(s): State<Arc<Show>>,
-    h: HeaderMap,
-    Path(action): Path<String>,
-) -> Result<String, Failure> {
-    check(&s, &h)?;
-    if !matches!(action.as_str(), "cast" | "pause" | "resume") {
-        return Err((StatusCode::NOT_FOUND, "Unknown action".into()));
-    }
-    let ip = s.receiver.ok_or((
-        StatusCode::BAD_REQUEST,
-        "Restart with a Chromecast address.".into(),
-    ))?;
-    let guard = s
-        .busy
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| (StatusCode::CONFLICT, "Busy".into()))?;
-    if !s.output.exists() {
-        return Err((StatusCode::BAD_REQUEST, "Render first.".into()));
-    }
-    let url = format!("http://{}/show.mp4", s.host);
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        control(ip, url, action).map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let source = PathBuf::from(
-        args.next()
-            .ok_or("Usage: promin VIDEO.mp4 [HOST_IP] [CAST_IP]")?,
-    )
-    .canonicalize()?;
-    if !source.is_file() {
-        return Err("Expected a video file".into());
-    }
-    let ip: Ipv4Addr = args.next().unwrap_or("127.0.0.1".into()).parse()?;
-    let receiver = args.next().map(|v| v.parse::<Ipv4Addr>()).transpose()?;
-    if ip.is_unspecified() || (receiver.is_some() && ip.is_loopback()) {
-        return Err("Supply your LAN IP for casting.".into());
-    }
-    let host = format!("{ip}:8787");
-    let dir = tempfile::tempdir()?;
-    let output = dir.path().join("show.mp4");
-    let app = Router::new()
-        .route("/", get(|| async { Html(include_str!("index.html")) }))
-        .route("/render", post(render))
-        .route("/control/{action}", post(cast))
-        .route_service("/source.mp4", ServeFile::new(&source))
-        .route(
-            "/show.mp4",
-            axum::routing::get_service(ServeFile::new(&output)).layer(CorsLayer::permissive()),
-        )
-        .with_state(Arc::new(Show {
-            source,
-            output,
-            host: host.clone(),
-            receiver,
-            busy: Default::default(),
-        }));
-    let listener = tokio::net::TcpListener::bind(&host).await?;
-    println!("Promin http://{host}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+fn atomic(dir: &std::path::Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let mut f = tempfile::NamedTempFile::new_in(dir)?;
+    f.write_all(data)?;
+    f.as_file().sync_all()?;
+    f.persist(dir.join(name))?;
     Ok(())
 }
-
-#[test]
-fn mapping_order_and_bounds() {
-    assert!(
-        filter([0., 0., 1., 0., 1., 1., 0., 1.])
-            .unwrap()
-            .contains("perspective=0:0:1280:0:0:720:1280:720")
+fn validate(p: &V) -> Result<(), Error> {
+    if p["version"] != 1 {
+        return Err(bad("Unknown project version"));
+    }
+    let scenes = p["scenes"].as_array().ok_or(bad("Missing scenes"))?;
+    let surfaces = p["surfaces"].as_array().ok_or(bad("Missing surfaces"))?;
+    if scenes.is_empty()
+        || scenes.len() > 128
+        || surfaces.is_empty()
+        || surfaces.len() > 64
+        || p["active"].as_u64().unwrap_or(u64::MAX) >= scenes.len() as u64
+    {
+        return Err(bad("Invalid scene or surface count"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    if !p["assets"].is_array() {
+        return Err(bad("Missing library"));
+    }
+    for s in surfaces {
+        let id = s["id"].as_str().ok_or(bad("Missing surface id"))?;
+        if !ids.insert(id)
+            || scenes
+                .iter()
+                .any(|scene| !scene["layers"][id]["source"].is_string())
+        {
+            return Err(bad("Invalid surface binding"));
+        }
+        let points = s["points"].as_array().ok_or(bad("Missing corners"))?;
+        if points.len() != 4
+            || points.iter().any(|v| {
+                !v.as_array().is_some_and(|a| {
+                    a.len() == 2
+                        && a.iter()
+                            .all(|n| n.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)))
+                })
+            })
+        {
+            return Err(bad("Invalid corners"));
+        }
+        for i in 0..4 {
+            let [a, b, c] = [0, 1, 2].map(|k| {
+                let t = &points[(i + k) % 4];
+                [t[0].as_f64().unwrap(), t[1].as_f64().unwrap()]
+            });
+            if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.00001 {
+                return Err(bad("Corners must stay clockwise"));
+            }
+        }
+    }
+    Ok(())
+}
+fn save(s: &Show, current: &mut V, mut next: V) -> Api {
+    if next["rev"] != current["rev"] {
+        return Err((
+            StatusCode::CONFLICT,
+            "Another controller made changes. Reload before editing.".into(),
+        ));
+    }
+    validate(&next)?;
+    next["rev"] = json!(current["rev"].as_u64().unwrap_or(0) + 1);
+    atomic(&s.dir, "room.json", &serde_json::to_vec(&next).unwrap()).map_err(bad)?;
+    *current = next;
+    Ok(Json(json!(current["rev"])))
+}
+async fn update(State(s): State<Shared>, Json(next): Json<V>) -> Api {
+    let mut p = s.doc.lock().await;
+    save(&s, &mut p, next)
+}
+async fn read(State(s): State<Shared>) -> Json<V> {
+    let mut p = s.doc.lock().await;
+    let t = now();
+    if let Some(scenes) = p["scenes"].as_array() {
+        let due = scenes
+            .iter()
+            .position(|c| c["at"].as_u64().is_some_and(|x| x <= t));
+        let auto = p["auto"].as_bool() == Some(true)
+            && t.saturating_sub(p["start"].as_u64().unwrap_or(t))
+                >= p["seconds"].as_u64().unwrap_or(30).clamp(2, 86400) * 1000;
+        if due.is_some() || auto {
+            let idx = due.unwrap_or((p["active"].as_u64().unwrap() as usize + 1) % scenes.len());
+            let mut next = p.clone();
+            next["active"] = json!(idx);
+            next["start"] = json!(t);
+            if due.is_some() {
+                next["scenes"][idx]["at"] = V::Null;
+            }
+            if let Err(e) = save(&s, &mut p, next) {
+                eprintln!("Cue failed {e:?}")
+            }
+        }
+    }
+    let status = fs::read(s.dir.join("cast.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<V>(&b).ok())
+        .unwrap_or_default();
+    let (seen, value) = *s.meter.lock().await;
+    Json(
+        json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":if t.saturating_sub(seen)<600{value}else{0.0}}),
+    )
+}
+async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
+    if !matches!(
+        ext.as_str(),
+        "mp4" | "webm" | "png" | "jpg" | "jpeg" | "webp" | "mov" | "bake"
+    ) {
+        return Err(bad("Unsupported file type"));
+    }
+    let dir = s.dir.join("media");
+    let f = tempfile::NamedTempFile::new_in(&dir).map_err(bad)?;
+    let mut file = tokio::fs::File::from_std(f.reopen().map_err(bad)?);
+    use http_body_util::BodyExt;
+    let mut size = 0;
+    while let Some(frame) = body.frame().await {
+        if let Ok(chunk) = frame.map_err(bad)?.into_data() {
+            size += chunk.len();
+            if size > 1024 * 1024 * 1024 {
+                return Err(bad("Limit is 1 GiB"));
+            }
+            file.write_all(&chunk).await.map_err(bad)?
+        }
+    }
+    file.flush().await.map_err(bad)?;
+    drop(file);
+    if size == 0 {
+        return Err(bad("Empty upload"));
+    }
+    let name = if ext == "bake" || ext == "mov" {
+        let _encoder = s.encoder.lock().await;
+        let name = format!("{}.mp4", token());
+        let out = tempfile::NamedTempFile::new_in(&dir).map_err(bad)?;
+        let result = tokio::process::Command::new("ffmpeg")
+            .kill_on_drop(true)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                if ext == "mov" { "mov" } else { "webm" },
+                "-i",
+            ])
+            .arg(f.path())
+            .args([
+                "-an",
+                "-vf",
+                "scale=1280:720,fps=30,format=yuv420p",
+                "-threads",
+                "2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "19",
+                "-maxrate",
+                "5M",
+                "-bufsize",
+                "6M",
+                "-g",
+                "60",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ])
+            .arg(out.path())
+            .status()
+            .await
+            .map_err(bad)?;
+        if !result.success() {
+            return Err(bad("FFmpeg could not convert this clip"));
+        }
+        out.persist(dir.join(&name)).map_err(bad)?;
+        name
+    } else {
+        let name = format!("{}.{ext}", token());
+        f.persist(dir.join(&name)).map_err(bad)?;
+        name
+    };
+    Ok(Json(json!(name)))
+}
+async fn command(State(s): State<Shared>, Json(mut cmd): Json<V>) -> Api {
+    if !matches!(
+        cmd["action"].as_str(),
+        Some("play" | "pause" | "resume" | "release" | "scan")
+    ) || !cmd["devices"]
+        .as_array()
+        .is_some_and(|a| a.len() <= 32 && a.iter().all(V::is_string))
+        || !matches!(cmd["output"].as_u64(), Some(1..=8))
+    {
+        return Err(bad("Invalid receiver command"));
+    }
+    cmd["nonce"] = json!(token());
+    atomic(&s.dir, "request.json", cmd.to_string().as_bytes()).map_err(bad)?;
+    Ok(Json(json!("Requested")))
+}
+async fn osc(s: Shared, sock: tokio::net::UdpSocket) {
+    let mut buf = [0; 2048];
+    while let Ok((n, _)) = sock.recv_from(&mut buf).await {
+        let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) else {
+            continue;
+        };
+        if let ("/promin/level", Some(rosc::OscType::Float(f))) = (m.addr.as_str(), m.args.first())
+        {
+            if f.is_finite() {
+                *s.meter.lock().await = (now(), f.clamp(0., 1.));
+            }
+            continue;
+        }
+        let mut p = s.doc.lock().await;
+        if p["version"] != 1 {
+            continue;
+        }
+        let mut next = p.clone();
+        match (m.addr.as_str(), m.args.first()) {
+            ("/promin/scene", Some(rosc::OscType::Int(i))) if *i > 0 => {
+                next["active"] = json!(i - 1);
+                next["start"] = json!(now())
+            }
+            ("/promin/blackout", Some(rosc::OscType::Int(i))) => next["black"] = json!(*i != 0),
+            ("/promin/bpm", Some(rosc::OscType::Float(f))) if f.is_finite() => {
+                next["bpm"] = json!(f.clamp(30., 240.))
+            }
+            _ => continue,
+        }
+        let _ = save(&s, &mut p, next);
+    }
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ip: Ipv4Addr = std::env::args()
+        .nth(1)
+        .unwrap_or("127.0.0.1".into())
+        .parse()?;
+    let dir = PathBuf::from(std::env::var_os("PROMIN_DATA").unwrap_or("promin-data".into()));
+    fs::create_dir_all(dir.join("media"))?;
+    let keys = dir.join("keys");
+    if !keys.exists() {
+        atomic(&dir, "keys", format!("{} {}", token(), token()).as_bytes())?
+    }
+    let keys = fs::read_to_string(keys)?;
+    let (key, media) = keys.trim().split_once(' ').ok_or("Invalid keys")?;
+    let host = format!(
+        "{ip}:{}",
+        std::env::var("PROMIN_PORT").unwrap_or("8787".into())
     );
-    assert!(filter([0., 0., 1., 1., 1., 0., 0., 1.]).is_none());
-    assert!(filter([0., 0., 1., 0., 1., 1., -1., 1.]).is_none());
+    let base = format!("http://{host}");
+    let prefix = format!("/{key}");
+    let url = format!("{base}{prefix}/");
+    let state = dir.join("room.json");
+    let doc = if state.exists() {
+        let p = serde_json::from_slice(&fs::read(state)?)?;
+        validate(&p).map_err(|e| e.1)?;
+        p
+    } else {
+        json!({"rev":0})
+    };
+    let qr = qrcode::QrCode::new(&url)
+        .map_err(|_| "QR generation failed")?
+        .render::<qrcode::render::svg::Color>()
+        .build();
+    let media = format!("/m/{media}");
+    let s = Arc::new(Show {
+        dir: dir.clone(),
+        doc: Mutex::new(doc),
+        qr,
+        media: media.clone(),
+        meter: Mutex::new((0, 0.)),
+        encoder: Mutex::new(()),
+    });
+    if let Ok(addr) = std::env::var("PROMIN_OSC") {
+        tokio::spawn(osc(s.clone(), tokio::net::UdpSocket::bind(addr).await?));
+    }
+    let web = Router::new()
+        .route("/state", get(read).post(update))
+        .route("/upload/{ext}", post(upload))
+        .route("/cast", post(command))
+        .route(
+            "/pair.svg",
+            get(|State(s): State<Shared>| async move {
+                ([(header::CONTENT_TYPE, "image/svg+xml")], s.qr.clone())
+            }),
+        )
+        .route(
+            "/engine.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/engine.js"),
+                )
+            }),
+        )
+        .route(
+            "/studio.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/studio.js"),
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../web/style.css"),
+                )
+            }),
+        )
+        .with_state(s.clone());
+    let app = Router::new()
+        .route("/health", get(|| async { "Promin" }))
+        .route(
+            &format!("{prefix}/"),
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .nest(&prefix, web)
+        .merge(
+            Router::new()
+                .nest_service(&media, ServeDir::new(dir.join("media")))
+                .layer(CorsLayer::permissive()),
+        );
+    let listener = tokio::net::TcpListener::bind(&host).await?;
+    println!("Promin {url}");
+    atomic(&dir, "url", url.as_bytes())?;
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let _ = read(State(s.clone())).await;
+        }
+    });
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+#[test]
+fn clockwise() {
+    let mut p = json!({"version":1,"assets":[],"active":0,"scenes":[{"layers":{"a":{"source":"Grid"}}}],"surfaces":[{"id":"a","points":[[0,0],[1,0],[1,1],[0,1]]}]});
+    assert!(validate(&p).is_ok());
+    p["surfaces"][0]["points"][2] = json!([0, 0]);
+    assert!(validate(&p).is_err());
 }

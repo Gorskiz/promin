@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Promin · Studio</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <strong
+        ><svg width="29" height="28" viewBox="0 0 32 28" fill="currentColor" aria-hidden="true">
+          <path d="M0 25 10 3h6L6 25zm10 0L20 3h12l-7 15h-6l4-9-7 16z" /></svg
+        >Promin</strong
+      >
+      <button id="room">Studio 01</button><span id="saved" role="status"></span>
+      <nav>
+        <button id="map">Map</button><button id="create">Create</button
+        ><button id="perform">Perform</button>
+      </nav>
+      <button id="deploy" class="primary">Output ↗</button>
+    </header>
+    <main>
+      <aside id="list"></aside>
+      <section id="stage">
+        <div class="tools">
+          <button id="undo" title="Undo (Ctrl Z)">↶</button><button id="redo" title="Redo">↷</button
+          ><button id="grid">Grid</button><button id="snap">Snap</button
+          ><button id="all">Move room</button><button id="zoom">1×</button
+          ><button id="full">Fullscreen</button>
+        </div>
+        <div id="viewport">
+          <div id="frame">
+            <canvas id="screen"></canvas><svg id="handles" viewBox="0 0 1280 720"></svg>
+          </div>
+          <canvas id="lens" width="148" height="108" hidden></canvas>
+        </div>
+        <div class="foot"><span id="hint"></span><span id="resolution">1280 × 720</span></div>
+      </section>
+      <aside id="inspector"></aside>
+    </main>
+    <footer>
+      <div class="row">
+        <b>Scenes</b><button id="addScene">＋ Scene</button><button id="back">Previous</button
+        ><button id="go">Go ▷</button><button id="black">Blackout</button>
+      </div>
+      <div id="scenes"></div>
+    </footer>
+    <dialog id="panel">
+      <div class="row">
+        <h2 id="dialogTitle"></h2>
+        <form method="dialog"><button>Close</button></form>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <input id="upload" type="file" accept=".mp4,.webm,.mov,.jpg,.jpeg,.png,.webp" hidden multiple />
+    <input id="load" type="file" accept=".json" hidden />
+    <div id="notice" role="alert" hidden></div>
+    <script type="module" src="studio.js"></script>
+  </body>
+</html>
