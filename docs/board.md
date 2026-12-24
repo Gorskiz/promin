@@ -83,9 +83,18 @@ The panel supports WPA2 Personal, compatible mixed networks and open networks. W
 
 To disable the panel, connect Ethernet, disable and stop promin-wifi.socket, remove only the Promin drop-in /etc/systemd/system/promin.service.d/wifi.conf, reload systemd and restart promin. This leaves the existing Wi-Fi profiles in place.
 
-## Set up at a venue without internet
+## Choose Home or Travel
 
-**Before you leave**, open the private controller on your phone. Under **Wi-Fi → Offline setup**, save a private screenshot of the board's hotspot name, password and setup address. Anyone with this password can change the board's Wi-Fi while setup is active. Use **Test for 5 min** to rehearse while Ethernet is connected, then **End test**. Joining a different network during a test really changes the board's Wi-Fi.
+Open **Wi-Fi** in the private controller. The board remembers the selected mode across restarts. Switching modes leaves saved networks, the hotspot password and Chromecast pairing unchanged.
+
+- **Home** uses the existing router. Leave Chromecast on your usual Wi-Fi and connect the board to the same network over Ethernet or Wi-Fi. In **Output**, select the receiver marked **Local network**. The hotspot stays off while the board is connected.
+- **Travel** keeps the board's hotspot available even when the board has internet. Select it before leaving. Local network receivers still work, so you can prepare the board while your projector stays on home Wi-Fi. Use **Hotspot details** to see the credentials and local controller link.
+
+For a second-generation Chromecast, use Google Home to change networks while the old one is still available. Move the receiver onto the travel hotspot before taking it away. When you return, move the receiver back to your home network before switching Promin to Home. A Chromecast remembers one Wi-Fi network at a time.
+
+### Use Home's offline setup without internet
+
+**Before you leave**, open the private controller on your phone. Under **Wi-Fi → Hotspot details**, save a private screenshot of the board's hotspot name, password and setup address. Anyone with this password can change the board's Wi-Fi while setup is active. Use **Test for 5 min** to rehearse while Ethernet is connected, then **End test**. Joining a different network during a test really changes the board's Wi-Fi.
 
 1. Power up without Ethernet. If no saved Wi-Fi works, the board starts its own **Promin Setup** network after about 30 seconds without a local IPv4 connection. Allow extra time for boot.
 2. Join that network on your phone using the password from the card. Stay connected if the phone warns about internet access. Open **http://192.168.77.1/** in your browser. This page runs entirely on the board.
@@ -96,11 +105,11 @@ The trigger checks the local connection on eth0 and wlan0. A working LAN with no
 
 ### Keep the same network at every venue
 
-In the private controller, open **Wi-Fi → Offline setup → Keep hotspot on**. The board saves this choice across restarts and reuses the password on your card. Switching modes briefly disconnects hotspot clients. **Use automatic setup** restores the temporary behavior.
+Select **Wi-Fi → Travel** and wait for **Hotspot on**. Changing modes can disconnect hotspot clients.
 
 1. With the board online, join its hotspot on your phone and verify that an internet page loads. Bookmark **Local controller** from the private card. Open that bookmark only while joined to your own Promin hotspot.
 2. Pair your Chromecast once with the hotspot using Google Home. Older Chromecasts remember one Wi-Fi network. If changing networks, start from the old network while the Chromecast is still reachable. Follow [Google's network change steps](https://support.google.com/chromecast/answer/7331010?hl=en). Set the phone to the board's hotspot for the new pairing.
-3. Look for **Hotspot** beside your receiver under **Output**. Select an output, prepare a clip and press Play. New receivers appear through local discovery. Use Rescan if needed. The board serves local clips at 192.168.77.1 and keeps the hotspot up when the upstream connection changes. A new Cast session can still require internet to load [Google's receiver](https://developers.google.com/cast/docs/web_receiver).
+3. Look for **Travel hotspot** beside your receiver under **Output**. Select an output, prepare a clip and press Cast. New receivers appear through local discovery. Use Rescan if needed. The board serves local clips at 192.168.77.1 and keeps the hotspot up when the upstream connection changes. A new Cast session can still require internet to load [Google's receiver](https://developers.google.com/cast/docs/web_receiver).
 4. At the venue, leave the phone and receiver on the hotspot. Plug Ethernet into the board or open **http://192.168.77.1/** and select the house Wi-Fi. The board uses Ethernet first. A change to the upstream Wi-Fi can briefly affect radio performance. Rehearse before the show.
 
 The permanent network uses IPv4, WPA2 and the standard Promin HTTP port 8787. Keep its password private. Anyone who joins can use the Wi-Fi setup page and share the board's internet. The board uses its system resolver, forwards internet traffic through eth0 or wlan0, and blocks forwarding to private IPv4 ranges and Tailscale. It adds its own nftables table and restores the interface forwarding flags it changed when stopped. The setup-only mode supplies neither gateway nor DNS. Neither mode can run if the uplink also uses 192.168.77.0/24.

@@ -507,6 +507,23 @@ input[type='checkbox'] {
 .wifi dd.up {
   color: #9ce6c8;
 }
+.wifi-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  border-radius: 10px;
+  padding: 4px;
+  background: var(--ink);
+}
+.wifi-modes button {
+  min-height: 42px;
+}
+.wifi-modes button:not(.on) {
+  background: transparent;
+}
+.wifi-ready {
+  color: #9ce6c8;
+}
 .wifi h3 {
   margin-top: 18px;
 }

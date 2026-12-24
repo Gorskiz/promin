@@ -79,8 +79,11 @@ const errors = []
       }
       const body = route.request().postDataJSON()
       actions.push(body.action)
-      if (body.action === 'permanent-hotspot') permanent = true
-      if (body.action === 'automatic-hotspot') permanent = false
+      const oldState = permanent ? 'permanent' : 'standby'
+      if (body.action === 'mode') {
+        if (body.mode) permanent = body.mode === 'travel'
+        return route.fulfill({ json: { mode: permanent ? 'travel' : 'home', state: oldState } })
+      }
       if (body.action === 'card' || body.action.endsWith('-hotspot')) {
         return route.fulfill({
           json: {
@@ -88,6 +91,7 @@ const errors = []
             password: 'dummy-secret',
             url: 'http://192.168.77.1/',
             permanent,
+            mode: permanent ? 'travel' : 'home',
             state: permanent ? 'permanent' : 'standby',
           },
         })
@@ -95,6 +99,8 @@ const errors = []
       return route.fulfill({
         json: {
           hotspot: true,
+          mode: permanent ? 'travel' : 'home',
+          state: oldState,
           nearby: [{ ssid: 'Studio guest', signal: -55, kind: 'Personal', band: '5 GHz' }],
           saved: body.action === 'save' ? [body.ssid] : [],
         },
@@ -104,40 +110,57 @@ const errors = []
     await click('Wi-Fi')
     await page.getByText('Open private controller', { exact: false }).waitFor()
     assert.deepEqual(actions, [])
+    assert.equal(await page.getByRole('button', { name: 'Travel' }).count(), 0)
     assert.equal(await page.locator('input[type=password]').count(), 0)
     trusted = true
     await click('Close')
     await click('Wi-Fi')
+    await page.getByRole('button', { name: 'Home', pressed: true }).waitFor()
+    await click('Rescan')
     await page.getByText('Studio guest').click()
     await page.getByLabel('Wi-Fi password').fill('dummy-passphrase')
     await click('Save for later')
     await page.getByText('Saved for automatic connection.').waitFor()
-    assert.deepEqual(actions, ['scan', 'save'])
+    assert.deepEqual(actions, ['status', 'scan', 'save'])
     assert(!JSON.stringify(await state()).includes('dummy-passphrase'))
-    await click('Offline setup')
+    await click('Hotspot details')
     await page.getByText('dummy-secret').waitFor()
     await click('Test for 5 min')
     await page.getByText(/Requested a five-minute test/).waitFor()
     await click('End test')
     await page.getByText(/Test ended/).waitFor()
-    page.once('dialog', (d) => d.accept())
-    await click('Keep hotspot on')
-    await page.getByText('Permanent hotspot').waitFor()
+    await click('Hide card')
+    await click('Travel')
+    await page.getByRole('button', { name: 'Travel', pressed: true }).waitFor()
+    await page.getByText('Hotspot on', { exact: true }).waitFor()
+    assert.equal(await page.getByText('dummy-secret').count(), 0)
+    await click('Close')
+    await click('Wi-Fi')
+    await page.getByRole('button', { name: 'Travel', pressed: true }).waitFor()
+    await click('Hotspot details')
+    await page.getByText('Travel hotspot').waitFor()
     assert.equal(
       new URL(await page.locator('.wifi a').getAttribute('href')).hostname,
       '192.168.77.1',
     )
-    page.once('dialog', (d) => d.accept())
-    await click('Use automatic setup')
-    await page.getByText('Keep hotspot on').waitFor()
     await click('Hide card')
     assert.equal(await page.getByText('dummy-secret').count(), 0)
-    assert.deepEqual(actions.slice(2), [
+    page.once('dialog', (d) => d.dismiss())
+    await click('Home')
+    await page.getByRole('button', { name: 'Travel', pressed: true }).waitFor()
+    page.once('dialog', (d) => d.accept())
+    await click('Home')
+    await page.getByRole('button', { name: 'Home', pressed: true }).waitFor()
+    assert.deepEqual(actions.slice(3), [
       'card',
       'start-hotspot',
       'stop-hotspot',
-      'permanent-hotspot',
-      'automatic-hotspot',
+      'mode',
+      'mode',
+      'status',
+      'card',
+      'mode',
+      'mode',
     ])
     await click('Close')
     await click('Output ↗')

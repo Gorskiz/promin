@@ -944,7 +944,7 @@ function devices() {
       'span',
       l,
       d.name +
-        (d.hotspot ? ' · Hotspot' : '') +
+        (d.hotspot ? ' · Travel hotspot' : ' · Local network') +
         ' · ' +
         d.state +
         (d.active ? ' · Output ' + d.output : ''),
