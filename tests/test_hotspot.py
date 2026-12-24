@@ -16,6 +16,29 @@ def link(name, address, up=True):
 
 
 class HotspotTests(TestCase):
+    def test_mode_change_preserves_the_card_and_never_returns_its_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.multiple(wifi, PERMANENT=root / "permanent", CARD=root / "card",
+                                TEST=root / "test", HOTSPOT_STATUS=root / "status"):
+                card = {"ssid": "Test", "password": "private"}
+                wifi.CARD.write_text(json.dumps(card))
+                wifi.HOTSPOT_STATUS.write_text("standby")
+                station = wifi.Station(None)
+                read = {"action": "mode"}
+                self.assertEqual(station.handle(read), {"mode": "home", "state": "standby"})
+                wifi.TEST.touch()
+                pending = station.handle(dict(read, mode="travel"))
+                self.assertFalse(wifi.TEST.exists())
+                self.assertEqual(pending, {"mode": "travel", "state": "standby"})
+                wifi.HOTSPOT_STATUS.write_text("permanent")
+                with self.assertRaises(wifi.WifiError):
+                    station.handle(dict(read, mode="invalid"))
+                self.assertEqual(wifi.Station(None).handle(read), {"mode": "travel", "state": "permanent"})
+                station.handle(dict(read, mode="home"))
+                self.assertFalse(wifi.PERMANENT.exists())
+                self.assertEqual(json.loads(wifi.CARD.read_text()), card)
+
     def test_permanent_choice_is_saved_separately_from_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -121,7 +144,7 @@ class PortalTests(TestCase):
 
     @patch("deploy.portal.radio")
     def test_reject_admin_and_foreign_requests(self, radio):
-        for action in ("card", "start-hotspot", "stop-hotspot", "permanent-hotspot",
+        for action in ("mode", "card", "start-hotspot", "stop-hotspot", "permanent-hotspot",
                        "automatic-hotspot", "save", "use", "forget", "status"):
             self.assertEqual(self.request({"action": action})[0], 403)
         for headers in ({"Host": "elsewhere"}, {"Origin": "null"},

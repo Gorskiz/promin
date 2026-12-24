@@ -146,22 +146,89 @@ export async function setupWifi(dialog, request) {
       ;(name ? pass : ssid).focus()
     }
 
+    async function changeMode(mode) {
+      if (mode === networks.mode) return
+      if (
+        mode === 'home' &&
+        networks.state === 'permanent' &&
+        !confirm(
+          'Switch to Home and disconnect hotspot devices? If Chromecast uses this hotspot, move it back in Google Home first. Your travel settings will be kept.',
+        )
+      )
+        return
+      body.inert = true
+      message(mode === 'travel' ? 'Starting the travel hotspot…' : 'Switching to Home…')
+      try {
+        let result = await request('network', { action: 'mode', mode })
+        for (let i = 0; i < 8 && !result.error; i++) {
+          if (result.state === 'conflict' || (result.state === 'permanent') === (mode === 'travel'))
+            break
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+          if (!box.isConnected || !panel.open) return
+          result = await request('network', { action: 'mode' })
+        }
+        if (result.error) throw Error(result.error)
+        if (!box.isConnected || !panel.open) return
+        networks.mode = result.mode
+        networks.state = result.state
+        message('')
+        render()
+      } catch (e) {
+        message(e.message, true)
+      } finally {
+        body.inert = false
+      }
+    }
+
+    function modePicker() {
+      const travel = networks.mode === 'travel'
+      const group = add(body, 'div', null, 'wifi-modes')
+      group.setAttribute('role', 'group')
+      group.setAttribute('aria-label', 'Network mode')
+      for (const label of ['Home', 'Travel']) {
+        const mode = label.toLowerCase()
+        const active = networks.mode === mode
+        const button = action(group, label, () => changeMode(mode), active ? 'on' : '')
+        button.setAttribute('aria-pressed', String(active))
+      }
+      const hint = add(
+        body,
+        'p',
+        travel
+          ? 'The hotspot stays on across restarts. Home receivers stay available too. Use Google Home to move a Chromecast onto the hotspot.'
+          : 'Leave Chromecast on your usual Wi-Fi. Connect the board to the same router over Ethernet or Wi-Fi. Offline setup starts if both links drop.',
+      )
+      const status = add(body, 'div', null, 'row')
+      if (
+        networks.state === 'conflict' ||
+        networks.state === 'unavailable' ||
+        (networks.state === 'permanent') !== travel
+      ) {
+        const warning = add(
+          body,
+          'p',
+          networks.state === 'conflict'
+            ? 'Another network uses the hotspot address range. Change the uplink to use the hotspot.'
+            : 'Hotspot change not confirmed. Refresh to check the board.',
+          'wifi-message error',
+        )
+        hint.after(warning)
+        action(status, 'Refresh', () => run({ action: 'status' }, 'Checking the board…'))
+      } else if (travel || networks.state === 'setup') {
+        add(status, 'span', travel ? 'Hotspot on' : 'Setup hotspot on', 'wifi-ready')
+      }
+      action(status, 'Hotspot details', () => setupCard())
+      add(body, 'hr')
+    }
+
     async function setupCard(op = 'card') {
       body.inert = true
       try {
-        let card = await request('network', { action: op })
-        if (['permanent-hotspot', 'automatic-hotspot'].includes(op)) {
-          for (
-            let i = 0;
-            i < 8 && !card.error && (card.state === 'permanent') !== card.permanent;
-            i++
-          ) {
-            await new Promise((resolve) => setTimeout(resolve, 1000))
-            card = await request('network', { action: 'card' })
-          }
-        }
+        const card = await request('network', { action: op })
         if (card.error) throw Error(card.error)
         if (!box.isConnected || !panel.open) return
+        networks.mode = card.mode
+        networks.state = card.state
         body.replaceChildren()
         message(
           op === 'start-hotspot'
@@ -177,7 +244,7 @@ export async function setupWifi(dialog, request) {
           )
         else if (card.state === 'unavailable' || (card.permanent && card.state !== 'permanent'))
           message('Hotspot is not ready. Refresh status or check the board.', true)
-        add(body, 'h3', card.permanent ? 'Permanent hotspot' : 'Offline setup')
+        add(body, 'h3', card.permanent ? 'Travel hotspot' : 'Offline setup')
         add(
           body,
           'p',
@@ -196,7 +263,7 @@ export async function setupWifi(dialog, request) {
           add(
             body,
             'p',
-            'Keep Chromecast and your phone on this hotspot. Use the address above to connect the board to venue Wi-Fi, or plug in Ethernet for internet.',
+            'For travel, switch Chromecast in Google Home while its old network is still available. Connect your phone to the hotspot for setup. At the venue, use the address above to join Wi-Fi or plug in Ethernet.',
           )
           const target = new URL(location.href)
           target.hostname = new URL(card.url).hostname
@@ -216,19 +283,10 @@ export async function setupWifi(dialog, request) {
           add(
             body,
             'p',
-            'Permanent mode keeps the hotspot on and shares internet with your Chromecast and phone.',
+            'Select Travel before leaving to keep the hotspot on and share internet with Chromecast and your phone.',
           )
         }
         const buttons = add(body, 'div', null, 'row')
-        action(
-          buttons,
-          card.permanent ? 'Use automatic setup' : 'Keep hotspot on',
-          () => {
-            if (confirm('Changing mode restarts the hotspot and may interrupt casting. Continue?'))
-              setupCard(card.permanent ? 'automatic-hotspot' : 'permanent-hotspot')
-          },
-          'primary',
-        )
         if (!card.permanent) {
           action(buttons, 'Test for 5 min', () => setupCard('start-hotspot'))
           action(buttons, 'End test', () => setupCard('stop-hotspot'))
@@ -248,11 +306,11 @@ export async function setupWifi(dialog, request) {
     function render() {
       body.replaceChildren()
       const { connected, saved, nearby } = networks
+      if (networks.hotspot && networks.mode) modePicker()
       if (connected) add(body, 'h3', 'Connected to ' + connected)
       const toolbar = add(body, 'div', null, 'row')
       action(toolbar, 'Rescan', () => run({ action: 'scan' }, 'Scanning…'))
       action(toolbar, 'Add network', () => selectNetwork())
-      if (networks.hotspot) action(toolbar, 'Offline setup', () => setupCard())
       if (saved.length) add(body, 'h3', 'Saved on this board')
       for (const ssid of saved) {
         const line = add(body, 'div', null, 'wifi-line')
@@ -270,8 +328,7 @@ export async function setupWifi(dialog, request) {
         }
       }
       add(body, 'h3', 'Nearby networks')
-      if (!nearby.length)
-        add(body, 'p', 'No networks found. Try another scan or enter a name manually.')
+      if (!nearby.length) add(body, 'p', 'Use Rescan to find networks or enter a name manually.')
       for (const { ssid, band, signal, kind } of nearby) {
         const item = action(body, '', () => selectNetwork(ssid, kind), 'wifi-scan')
         const desc = add(item, 'span')
@@ -284,7 +341,7 @@ export async function setupWifi(dialog, request) {
 
     panel.addEventListener('close', () => box.remove(), { once: true })
     try {
-      if (await updateLinks()) await run({ action: 'scan' }, 'Scanning for networks…')
+      if (await updateLinks()) await run({ action: 'status' }, 'Checking the board…')
     } catch (e) {
       message(e.message, true)
     }

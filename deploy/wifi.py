@@ -19,25 +19,41 @@ PERMANENT = Path("/var/lib/promin-radio/permanent")
 HOTSPOT_STATUS = Path("/run/promin-hotspot/status")
 
 
-def hotspot(action):
+def mode_status():
+    try:
+        state = HOTSPOT_STATUS.read_text()
+    except FileNotFoundError:
+        state = "unavailable"
+    return dict(mode="travel" if PERMANENT.exists() else "home", state=state)
+
+
+def set_mode(mode):
+    if mode not in ("home", "travel"):
+        raise WifiError("Choose Home or Travel.")
+    TEST.unlink(missing_ok=True)
+    if mode == "travel":
+        PERMANENT.touch()
+    else:
+        PERMANENT.unlink(missing_ok=True)
+
+
+def hotspot(action, data=None):
     if not CARD.exists():
         raise WifiError("Offline setup is not installed on this board.")
+    if action == "mode":
+        if data and "mode" in data:
+            set_mode(data["mode"])
+        return mode_status()
     if action == "start-hotspot":
         TEST.touch()
     elif action == "stop-hotspot":
         TEST.unlink(missing_ok=True)
     elif action in ("permanent-hotspot", "automatic-hotspot"):
-        TEST.unlink(missing_ok=True)
-        if action == "permanent-hotspot":
-            PERMANENT.touch()
-        else:
-            PERMANENT.unlink(missing_ok=True)
+        # Keep existing controllers working during an upgrade.
+        set_mode("travel" if action == "permanent-hotspot" else "home")
     card = json.loads(CARD.read_text())
-    card["permanent"] = PERMANENT.exists()
-    try:
-        card["state"] = HOTSPOT_STATUS.read_text()
-    except FileNotFoundError:
-        card["state"] = "unavailable"
+    card.update(mode_status())
+    card["permanent"] = card["mode"] == "travel"
     return card
 
 
@@ -138,8 +154,8 @@ class Station:
 
     def apply(self, data):
         action = data.get("action")
-        if action in ("card", "start-hotspot", "stop-hotspot", "permanent-hotspot", "automatic-hotspot"):
-            return hotspot(action)
+        if action in ("mode", "card", "start-hotspot", "stop-hotspot", "permanent-hotspot", "automatic-hotspot"):
+            return hotspot(action, data)
         if action == "scan":
             self.send("SCAN")
             time.sleep(3)
@@ -180,7 +196,7 @@ class Station:
             else:
                 raise WifiError("Unknown Wi-Fi command.")
         status = self.status()
-        return dict(hotspot=CARD.exists(), saved=list(self.profiles().values()), nearby=scan_rows(self.send("SCAN_RESULTS")),
+        return dict(hotspot=CARD.exists(), **mode_status(), saved=list(self.profiles().values()), nearby=scan_rows(self.send("SCAN_RESULTS")),
                     connected=decode_ssid(status["ssid"]) if status.get("wpa_state") == "COMPLETED" else None,
                     address=status.get("ip_address"))
 
