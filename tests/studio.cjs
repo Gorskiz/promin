@@ -69,6 +69,37 @@ const errors = []
     await page.waitForSelector('#list .item')
     assert.equal(await page.locator('#list .item').count(), 2)
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+    // Simulate a phone switching from the LAN controller to its private URL.
+    let trusted = false
+    const actions = []
+    await page.route('**/network', async (route) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ json: { enabled: true, private: trusted, tail: '100.64.0.2' } })
+      }
+      const body = route.request().postDataJSON()
+      actions.push(body.action)
+      return route.fulfill({
+        json: {
+          nearby: [{ ssid: 'Studio guest', signal: -55, kind: 'Personal', band: '5 GHz' }],
+          saved: body.action === 'save' ? [body.ssid] : [],
+        },
+      })
+    })
+    await page.reload()
+    await click('Wi-Fi')
+    await page.getByText('Open private controller', { exact: false }).waitFor()
+    assert.deepEqual(actions, [])
+    assert.equal(await page.locator('input[type=password]').count(), 0)
+    trusted = true
+    await click('Close')
+    await click('Wi-Fi')
+    await page.getByText('Studio guest').click()
+    await page.getByLabel('Wi-Fi password').fill('dummy-passphrase')
+    await click('Save for later')
+    await page.getByText('Saved for automatic connection.').waitFor()
+    assert.deepEqual(actions, ['scan', 'save'])
+    assert(!JSON.stringify(await state()).includes('dummy-passphrase'))
+    await click('Close')
     await click('Output ↗')
     await click('Prepare clip')
     await page.waitForFunction(

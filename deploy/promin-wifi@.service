@@ -1,0 +1,20 @@
+[Unit]
+Description=Promin Wi-Fi request
+After=wpa_supplicant@wlan0.service
+
+[Service]
+User=promin-radio
+RuntimeDirectory=promin-radio
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /opt/promin/wifi.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RuntimeMaxSec=55

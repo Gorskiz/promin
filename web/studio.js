@@ -1,4 +1,5 @@
 import { renderer, defaults, valid, warp, effects, W, H, full } from './engine.js'
+import { setupWifi } from './wifi.js'
 const $ = (id) => document.getElementById(id),
   el = (tag, parent, text) => {
     const n = document.createElement(tag)
@@ -52,7 +53,7 @@ let recording = false,
 const scene = () => p.scenes[p.active],
   surface = () => p.surfaces[sel],
   layer = () => scene().layers[surface().id],
-  now = () => Date.now() + offset
+  now = () => Math.round(Date.now() + offset)
 function say(msg) {
   const n = $('notice')
   ;(panel.open ? content : document.body).append(n)
@@ -1000,4 +1001,7 @@ $('deploy').onclick = () => {
 panel.oncancel = (e) => {
   if (recording) e.preventDefault()
 }
-if (!output) ui()
+if (!output) {
+  ui()
+  setupWifi(dialog, request)
+}

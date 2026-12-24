@@ -1,0 +1,14 @@
+[Unit]
+Description=Local Promin Wi-Fi requests
+Requires=wpa_supplicant@wlan0.service
+After=wpa_supplicant@wlan0.service
+
+[Socket]
+ListenStream=/run/promin-wifi.sock
+SocketMode=0660
+SocketGroup=promin
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
