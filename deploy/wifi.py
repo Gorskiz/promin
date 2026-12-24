@@ -13,6 +13,8 @@ import sys
 import time
 
 CONTROL = "/run/promin-wpa/wlan0"
+CARD = Path("/etc/promin-hotspot-card.json")
+TEST = Path("/run/promin-radio/test-hotspot")
 
 
 class WifiError(Exception):
@@ -112,6 +114,14 @@ class Station:
 
     def apply(self, data):
         action = data.get("action")
+        if action in ("card", "start-hotspot", "stop-hotspot"):
+            if not CARD.exists():
+                raise WifiError("Offline setup is not installed on this board.")
+            if action == "start-hotspot":
+                TEST.touch()
+            elif action == "stop-hotspot":
+                TEST.unlink(missing_ok=True)
+            return json.loads(CARD.read_text())
         if action == "scan":
             self.send("SCAN")
             time.sleep(3)
@@ -152,7 +162,7 @@ class Station:
             else:
                 raise WifiError("Unknown Wi-Fi command.")
         status = self.status()
-        return dict(saved=list(self.profiles().values()), nearby=scan_rows(self.send("SCAN_RESULTS")),
+        return dict(hotspot=CARD.exists(), saved=list(self.profiles().values()), nearby=scan_rows(self.send("SCAN_RESULTS")),
                     connected=decode_ssid(status["ssid"]) if status.get("wpa_state") == "COMPLETED" else None,
                     address=status.get("ip_address"))
 
