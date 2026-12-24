@@ -3,7 +3,27 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from deploy.cast import DEFAULT, Output
+from deploy.cast import DEFAULT, Output, disconnect, receiver_base
+
+
+class ReceiverAddress(TestCase):
+    def test_scan_can_discard_unstarted_clients(self):
+        receiver = Mock()
+        receiver.socket_client.is_alive.return_value = False
+        disconnect(receiver)
+        receiver.disconnect.assert_not_called()
+        receiver.socket_client.disconnect.assert_called_once()
+        receiver.socket_client.is_alive.return_value = True
+        disconnect(receiver)
+        receiver.disconnect.assert_called_once()
+
+    def test_only_hotspot_clients_get_the_stable_address(self):
+        lan = "http://192.168.1.4:8787/m/test/"
+        ap = "http://192.168.77.1:8787/m/test/"
+        self.assertEqual(receiver_base(lan, "192.168.77.15", True), ap)
+        self.assertEqual(receiver_base("http://127.0.0.1:8787/m/test/", "192.168.77.15", True), ap)
+        self.assertEqual(receiver_base(lan, "192.168.1.6", True), lan)
+        self.assertEqual(receiver_base(lan, "192.168.77.15", False), lan)
 
 
 class Transport(TestCase):

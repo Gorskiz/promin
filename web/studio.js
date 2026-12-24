@@ -940,7 +940,15 @@ function devices() {
     check.type = 'checkbox'
     check.checked = chosen.has(d.id)
     check.onchange = () => (check.checked ? chosen.add(d.id) : chosen.delete(d.id))
-    el('span', l, d.name + ' · ' + d.state + (d.active ? ' · Output ' + d.output : ''))
+    el(
+      'span',
+      l,
+      d.name +
+        (d.hotspot ? ' · Hotspot' : '') +
+        ' · ' +
+        d.state +
+        (d.active ? ' · Output ' + d.output : ''),
+    )
   }
 }
 $('deploy').onclick = () => {
