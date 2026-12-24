@@ -32,9 +32,9 @@ def select(room, index):
     if not scenes:
         return None
     scene = scenes[room["active"]]
-    files = scene.get("renders", {})
-    name = files.get(str(index)) or (scene.get("render") if not index else None)
-    if name and re.fullmatch(r"[0-9]+[.]mp4", name) and (DATA / "media" / name).is_file():
+    files = room.get("grids") if room.get("grid") else scene.get("renders")
+    name = files.get(str(index)) if isinstance(files, dict) else None
+    if isinstance(name, str) and re.fullmatch(r"[0-9]+[.]mp4", name) and (DATA / "media" / name).is_file():
         return name
     return None
 
@@ -92,6 +92,9 @@ class Output:
             return
         t = time.monotonic()
         status = self.media.status
+        if self.device.app_id is None:
+            self.note = "Reconnecting"
+            return
         if self.device.app_id != DEFAULT:
             if self.owned or t - self.sent > 18:
                 self.active = False
@@ -116,7 +119,7 @@ class Output:
             self.play(self.expected.removeprefix(self.base))
             return
         elif t - self.sent > 18:
-            if not self.owned and not self.paused and self.retries < 2 and not status.content_id:
+            if not self.paused and self.retries < 2 and not status.content_id:
                 self.retries += 1
                 self.play(self.expected.removeprefix(self.base))
             else:
@@ -138,6 +141,8 @@ def main():
     base += "/m/" + (DATA / "keys").read_text().split()[1] + "/"
     nonce = load("request.json").get("nonce")
     devices = {}
+    # Only resume an existing Promin session. Never launch over another app on boot.
+    previous = {d["id"]: d for d in load("cast.json").get("devices", []) if d.get("active")}
     while True:
         hosts = os.getenv("PROMIN_CAST_HOSTS", "")
         found, browser = pychromecast.get_chromecasts(timeout=4, known_hosts=hosts.split(",") if hosts else None)
@@ -145,6 +150,14 @@ def main():
             uid = str(device.uuid)
             if uid not in devices:
                 devices[uid] = Output(device, base, 0)
+                prior = previous.pop(uid, None)
+                if prior and prior.get("file"):
+                    out = devices[uid]
+                    out.index = prior["output"]
+                    out.expected = base + prior["file"]
+                    out.paused = prior.get("paused", False)
+                    out.active = True
+                    out.sent = time.monotonic()
             else:
                 device.disconnect()
         try:
@@ -175,7 +188,8 @@ def main():
                         out.note = "Reconnecting"
                 publish("cast.json", {"updated": int(time.time()*1000), "devices": [
                     {"id": uid, "name": out.device.name, "state": out.note, "active": out.active,
-                     "output": out.index, "position": out.media.status.current_time}
+                     "output": out.index, "position": out.media.status.current_time,
+                     "file": out.expected.removeprefix(base), "paused": out.paused}
                     for uid, out in devices.items()]})
                 time.sleep(.6)
         finally:

@@ -25,6 +25,8 @@ struct Show {
     doc: Mutex<V>,
     qr: String,
     media: String,
+    meter: Mutex<(u64, f32)>,
+    encoder: Mutex<()>,
 }
 fn bad(e: impl ToString) -> Error {
     (StatusCode::BAD_REQUEST, e.to_string())
@@ -61,7 +63,19 @@ fn validate(p: &V) -> Result<(), Error> {
     {
         return Err(bad("Invalid scene or surface count"));
     }
+    let mut ids = std::collections::HashSet::new();
+    if !p["assets"].is_array() {
+        return Err(bad("Missing library"));
+    }
     for s in surfaces {
+        let id = s["id"].as_str().ok_or(bad("Missing surface id"))?;
+        if !ids.insert(id)
+            || scenes
+                .iter()
+                .any(|scene| !scene["layers"][id]["source"].is_string())
+        {
+            return Err(bad("Invalid surface binding"));
+        }
         let points = s["points"].as_array().ok_or(bad("Missing corners"))?;
         if points.len() != 4
             || points.iter().any(|v| {
@@ -130,7 +144,10 @@ async fn read(State(s): State<Shared>) -> Json<V> {
         .ok()
         .and_then(|b| serde_json::from_slice::<V>(&b).ok())
         .unwrap_or_default();
-    Json(json!({"project":*p,"now":t,"media":s.media,"cast":status}))
+    let (seen, value) = *s.meter.lock().await;
+    Json(
+        json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":if t.saturating_sub(seen)<600{value}else{0.0}}),
+    )
 }
 async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
     if !matches!(
@@ -159,6 +176,7 @@ async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body
         return Err(bad("Empty upload"));
     }
     let name = if ext == "bake" || ext == "mov" {
+        let _encoder = s.encoder.lock().await;
         let name = format!("{}.mp4", token());
         let out = tempfile::NamedTempFile::new_in(&dir).map_err(bad)?;
         let result = tokio::process::Command::new("ffmpeg")
@@ -186,7 +204,13 @@ async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body
                 "-preset",
                 "ultrafast",
                 "-crf",
-                "18",
+                "19",
+                "-maxrate",
+                "5M",
+                "-bufsize",
+                "6M",
+                "-g",
+                "60",
                 "-movflags",
                 "+faststart",
                 "-f",
@@ -209,6 +233,16 @@ async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body
     Ok(Json(json!(name)))
 }
 async fn command(State(s): State<Shared>, Json(mut cmd): Json<V>) -> Api {
+    if !matches!(
+        cmd["action"].as_str(),
+        Some("play" | "pause" | "resume" | "release" | "scan")
+    ) || !cmd["devices"]
+        .as_array()
+        .is_some_and(|a| a.len() <= 32 && a.iter().all(V::is_string))
+        || !matches!(cmd["output"].as_u64(), Some(1..=8))
+    {
+        return Err(bad("Invalid receiver command"));
+    }
     cmd["nonce"] = json!(token());
     atomic(&s.dir, "request.json", cmd.to_string().as_bytes()).map_err(bad)?;
     Ok(Json(json!("Requested")))
@@ -219,6 +253,13 @@ async fn osc(s: Shared, sock: tokio::net::UdpSocket) {
         let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) else {
             continue;
         };
+        if let ("/promin/level", Some(rosc::OscType::Float(f))) = (m.addr.as_str(), m.args.first())
+        {
+            if f.is_finite() {
+                *s.meter.lock().await = (now(), f.clamp(0., 1.));
+            }
+            continue;
+        }
         let mut p = s.doc.lock().await;
         if p["version"] != 1 {
             continue;
@@ -277,6 +318,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         doc: Mutex::new(doc),
         qr,
         media: media.clone(),
+        meter: Mutex::new((0, 0.)),
+        encoder: Mutex::new(()),
     });
     if let Ok(addr) = std::env::var("PROMIN_OSC") {
         tokio::spawn(osc(s.clone(), tokio::net::UdpSocket::bind(addr).await?));
@@ -345,7 +388,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn clockwise() {
-    let mut p = json!({"version":1,"active":0,"scenes":[{}],"surfaces":[{"points":[[0,0],[1,0],[1,1],[0,1]]}]});
+    let mut p = json!({"version":1,"assets":[],"active":0,"scenes":[{"layers":{"a":{"source":"Grid"}}}],"surfaces":[{"id":"a","points":[[0,0],[1,0],[1,1],[0,1]]}]});
     assert!(validate(&p).is_ok());
     p["surfaces"][0]["points"][2] = json!([0, 0]);
     assert!(validate(&p).is_err());
