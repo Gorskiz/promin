@@ -3,7 +3,7 @@
 use super::{Api, Error, Shared, V, atomic, bad, json, now, token, validate};
 use axum::{
     Json,
-    extract::{ConnectInfo, Path, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
 };
@@ -220,11 +220,12 @@ fn denied() -> Error {
 }
 
 // Some receivers decode video into an overlay that WebGL cannot sample.
-// Cache one second per JPEG, then change texture coordinates at 30 Hz.
+// Pack smaller frames four seconds to a sheet, keeping both edges under 2048.
 pub async fn frames(
     State(s): State<Shared>,
     ConnectInfo(path): ConnectInfo<super::network::Path>,
     Path((key, file)): Path<(String, String)>,
+    Query(options): Query<HashMap<String, u16>>,
 ) -> Api {
     s.live
         .lock()
@@ -242,7 +243,12 @@ pub async fn frames(
     }
     let dir = s.dir.join("media");
     let source = dir.join(&file).canonicalize().map_err(|_| denied())?;
-    let cache = dir.join(format!("{file}.frames"));
+    let edge = options.get("edge").copied().unwrap_or(320);
+    let cache = match edge {
+        320 => dir.join(format!("{file}.frames")),
+        32 | 48 | 64 | 96 | 128 | 192 => dir.join(format!("{file}.frames-{edge}")),
+        _ => return Err(bad("Invalid frame size")),
+    };
     let cached = || {
         std::fs::read_to_string(cache.join("count"))
             .ok()?
@@ -260,10 +266,14 @@ pub async fn frames(
     let work = tempfile::tempdir_in(&dir).map_err(bad)?;
     // Count after resampling so a partial final sheet loops without black padding.
     // Bound work and disk use for long files, which retain native playback.
-    let filter = concat!(
-        "fps=30,scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2,",
-        "metadata=mode=add:key=promin:value=1,",
-        "metadata=mode=print:key=promin:file=frames.txt,tile=6x5"
+    let tile = if edge <= 128 { "12x10" } else { "6x5" };
+    let filter = format!(
+        concat!(
+            "fps=30,scale={0}:{0}:force_original_aspect_ratio=decrease:force_divisible_by=2,",
+            "metadata=mode=add:key=promin:value=1,",
+            "metadata=mode=print:key=promin:file=frames.txt,tile={1}"
+        ),
+        edge, tile
     );
     let result = tokio::process::Command::new("ffmpeg")
         .current_dir(work.path())
@@ -286,7 +296,7 @@ pub async fn frames(
             "-filter_threads",
             "2",
             "-vf",
-            filter,
+            &filter,
             "-q:v",
             "3",
             "-threads",
