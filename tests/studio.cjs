@@ -1,0 +1,103 @@
+// Run against a disposable, empty Promin server. This modifies its room.
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const url = process.env.PROMIN_TEST_URL
+const errors = []
+;(async () => {
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/\d+\/$/)
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN,
+    args: ['--enable-unsafe-swiftshader'],
+  })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    const output = await browser.newPage()
+    for (const tab of [page, output]) tab.on('pageerror', (e) => errors.push(e.message))
+    const click = (name) =>
+      page.getByRole('button', { name, exact: true }).first().click({ timeout: 4000 })
+    const state = async () => (await (await fetch(url + 'state')).json()).project
+    const check = async (fn) => {
+      for (let n = 0; n < 60; n++) {
+        if (fn(await state())) return
+        await page.waitForTimeout(150)
+      }
+      assert.fail(String(fn))
+    }
+    const initial = await state()
+    assert.equal(initial.rev, 0, 'Use a fresh data directory')
+    await page.goto(url)
+    await check((s) => s.rev === 1)
+    await output.goto(url + '?output=1')
+    await output.waitForFunction(() => document.body.className === 'output')
+    const canvas = output.locator('#screen')
+    const lit = () =>
+      canvas.evaluate((c) => {
+        const gl = c.getContext('webgl'),
+          pixels = new Uint8Array(1280 * 720 * 4)
+        gl.readPixels(0, 0, 1280, 720, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+        return pixels.some((v, i) => i % 4 !== 3 && v > 20)
+      })
+    await page.waitForTimeout(800)
+    assert(await lit())
+    await click('Blackout')
+    await check((s) => s.black)
+    await page.waitForTimeout(700)
+    assert(!(await lit()))
+    await click('Restore')
+    await click('＋ Surface')
+    await check((s) => s.surfaces.length === 2)
+    await page.locator('#undo').click()
+    await check((s) => s.surfaces.length === 1)
+    await page.locator('#redo').click()
+    await check((s) => s.surfaces.length === 2)
+    await click('Realign room')
+    await click('Apply to all scenes')
+    await click('Create')
+    await page.locator('#inspector select').first().selectOption('Prism')
+    await check((s) => Object.values(s.scenes[0].layers).some((b) => b.source === 'Prism'))
+    const stale = await state()
+    await click('Go ▷')
+    await check((s) => s.active === 1)
+    const conflict = await fetch(url + 'state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(stale),
+    })
+    assert.equal(conflict.status, 409)
+    await page.reload()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForSelector('#list .item')
+    assert.equal(await page.locator('#list .item').count(), 2)
+    assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+    await click('Output ↗')
+    await click('Prepare clip')
+    await page.waitForFunction(
+      () => document.querySelector('#scenes').textContent.includes('\u2713'),
+      null,
+      { timeout: 50000 },
+    )
+    await check((s) => s.scenes[1].renders?.[1])
+    const data = await (await fetch(url + 'state')).json()
+    const range = await fetch(new URL(data.media + '/' + data.project.scenes[1].renders[1], url), {
+      headers: { Range: 'bytes=0-99' },
+    })
+    assert.equal(range.status, 206)
+    assert.equal((await range.arrayBuffer()).byteLength, 100)
+    await click('Close')
+    await click('Perform')
+    await page.locator('input[type=number]').last().fill('2')
+    await page.locator('input[type=number]').last().press('Tab')
+    await click('Start playlist')
+    await check((s) => s.active === 2)
+    await page.waitForTimeout(1000)
+    await click('Stop playlist')
+    await check((s) => s.auto === false)
+    assert.deepEqual(errors, [])
+    console.log('Studio and clean output passed')
+  } finally {
+    await browser.close()
+  }
+})().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})
