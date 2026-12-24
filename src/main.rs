@@ -1,3 +1,4 @@
+mod network;
 use axum::{
     Json, Router,
     body::Body,
@@ -23,7 +24,7 @@ type Shared = Arc<Show>;
 struct Show {
     dir: PathBuf,
     doc: Mutex<V>,
-    qr: String,
+    qr: Mutex<String>,
     media: String,
     meter: Mutex<(u64, f32)>,
     encoder: Mutex<()>,
@@ -117,6 +118,13 @@ async fn update(State(s): State<Shared>, Json(next): Json<V>) -> Api {
     let mut p = s.doc.lock().await;
     save(&s, &mut p, next)
 }
+// Older controllers estimated the clock offset in half milliseconds.
+fn started_at(p: &V, fallback: u64) -> u64 {
+    p["start"]
+        .as_f64()
+        .map(|ms| ms.round() as u64)
+        .unwrap_or(fallback)
+}
 async fn read(State(s): State<Shared>) -> Json<V> {
     let mut p = s.doc.lock().await;
     let t = now();
@@ -125,7 +133,7 @@ async fn read(State(s): State<Shared>) -> Json<V> {
             .iter()
             .position(|c| c["at"].as_u64().is_some_and(|x| x <= t));
         let auto = p["auto"].as_bool() == Some(true)
-            && t.saturating_sub(p["start"].as_u64().unwrap_or(t))
+            && t.saturating_sub(started_at(&p, t))
                 >= p["seconds"].as_u64().unwrap_or(30).clamp(2, 86400) * 1000;
         if due.is_some() || auto {
             let idx = due.unwrap_or((p["active"].as_u64().unwrap() as usize + 1) % scenes.len());
@@ -297,9 +305,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{ip}:{}",
         std::env::var("PROMIN_PORT").unwrap_or("8787".into())
     );
-    let base = format!("http://{host}");
     let prefix = format!("/{key}");
-    let url = format!("{base}{prefix}/");
+    let port = host.rsplit_once(':').unwrap().1.to_owned();
+    let mut address = network::Links::read().advertised(ip);
+    let url_prefix = prefix.clone();
+    let link = move |addr: Ipv4Addr| format!("http://{addr}:{port}{url_prefix}/");
+    let url = link(address);
     let state = dir.join("room.json");
     let doc = if state.exists() {
         let p = serde_json::from_slice(&fs::read(state)?)?;
@@ -316,7 +327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = Arc::new(Show {
         dir: dir.clone(),
         doc: Mutex::new(doc),
-        qr,
+        qr: Mutex::new(qr),
         media: media.clone(),
         meter: Mutex::new((0, 0.)),
         encoder: Mutex::new(()),
@@ -325,13 +336,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(osc(s.clone(), tokio::net::UdpSocket::bind(addr).await?));
     }
     let web = Router::new()
+        .route("/network", get(network::status).post(network::wifi))
+        .route(
+            "/wifi.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/wifi.js"),
+                )
+            }),
+        )
         .route("/state", get(read).post(update))
         .route("/upload/{ext}", post(upload))
         .route("/cast", post(command))
         .route(
             "/pair.svg",
             get(|State(s): State<Shared>| async move {
-                ([(header::CONTENT_TYPE, "image/svg+xml")], s.qr.clone())
+                (
+                    [
+                        (header::CONTENT_TYPE, "image/svg+xml"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    s.qr.lock().await.clone(),
+                )
             }),
         )
         .route(
@@ -377,14 +404,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(&host).await?;
     println!("Promin {url}");
     atomic(&dir, "url", url.as_bytes())?;
+    if ip.is_unspecified() {
+        let show = s.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let next = network::Links::read().advertised(ip);
+                if next == address {
+                    continue;
+                }
+                let url = link(next);
+                if let Ok(code) = qrcode::QrCode::new(&url)
+                    && atomic(&dir, "url", url.as_bytes()).is_ok()
+                {
+                    *show.qr.lock().await = code.render::<qrcode::render::svg::Color>().build();
+                    address = next;
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             let _ = read(State(s.clone())).await;
         }
     });
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<network::Path>(),
+    )
+    .await?;
     Ok(())
+}
+#[test]
+fn fractional_clock_offsets_still_advance_the_playlist() {
+    assert_eq!(
+        started_at(&json!({"start":1798133332151.5}), 0),
+        1798133332152
+    );
 }
 #[test]
 fn clockwise() {

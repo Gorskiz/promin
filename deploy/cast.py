@@ -12,6 +12,13 @@ DATA = Path(os.environ.get("PROMIN_DATA", "promin-data"))
 DEFAULT = "CC1AD845"
 
 
+def media_base():
+    # The server republishes its LAN address when the active link changes.
+    # A Chromecast cannot use the controller's private Tailscale address.
+    base = (DATA / "url").read_text().rstrip("/").rsplit("/", 1)[0]
+    return base + "/m/" + (DATA / "keys").read_text().split()[1] + "/"
+
+
 def load(name):
     try:
         return json.loads((DATA / name).read_text())
@@ -167,13 +174,12 @@ class Output:
 
 
 def main():
-    base = (DATA / "url").read_text().rstrip("/").rsplit("/", 1)[0]
-    base += "/m/" + (DATA / "keys").read_text().split()[1] + "/"
     nonce = load("request.json").get("nonce")
     devices = {}
     # Only resume an existing Promin session. Never launch over another app on boot.
     previous = {d["id"]: d for d in load("cast.json").get("devices", []) if d.get("active")}
     while True:
+        base = media_base()
         hosts = os.getenv("PROMIN_CAST_HOSTS", "")
         found, browser = pychromecast.get_chromecasts(timeout=4, known_hosts=hosts.split(",") if hosts else None)
         for device in found:
@@ -192,6 +198,14 @@ def main():
                 device.disconnect()
         try:
             while True:
+                if media_base() != base:
+                    # Addresses from the previous venue may now refer to
+                    # unrelated receivers. Rediscover and require Play.
+                    for out in devices.values():
+                        out.device.disconnect()
+                    devices.clear()
+                    previous.clear()
+                    break
                 room = load("room.json")
                 cmd = load("request.json")
                 if cmd.get("nonce") != nonce:

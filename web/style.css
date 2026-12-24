@@ -483,3 +483,83 @@ input[type='checkbox'] {
     position: static;
   }
 }
+
+#network {
+  padding: 7px 10px;
+}
+#network svg {
+  display: block;
+}
+.wifi dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+  background: var(--ink);
+  border-radius: 8px;
+  padding: 12px;
+}
+.wifi dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+}
+.wifi dd.up {
+  color: #9ce6c8;
+}
+.wifi h3 {
+  margin-top: 18px;
+}
+.wifi-message:empty,
+.wifi label[hidden] {
+  display: none;
+}
+.wifi-message.error {
+  color: #ffb9ad;
+}
+.wifi a {
+  display: inline-block;
+  white-space: normal;
+}
+.wifi-line,
+.wifi-scan {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.wifi-scan {
+  border-radius: 0;
+  background: transparent;
+  white-space: normal;
+}
+.wifi-scan small {
+  display: block;
+  margin-top: 3px;
+}
+.wifi-line b,
+.wifi-scan span:first-child {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.wifi [inert] {
+  opacity: 0.6;
+}
+@media (max-width: 800px) {
+  header #network {
+    margin-left: auto;
+  }
+  #network:not([hidden]) + #deploy {
+    margin-left: 0;
+  }
+  header:has(#network:not([hidden])) #saved {
+    display: none;
+  }
+  .wifi input,
+  .wifi select {
+    font-size: 16px;
+  }
+}
