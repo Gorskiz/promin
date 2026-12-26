@@ -88,6 +88,7 @@ class Output:
         self.transport = None
         self.live = False
         self.dash = None
+        self.session = None
 
     @property
     def media(self):
@@ -127,6 +128,7 @@ class Output:
             self.note = "Starting live output"
             self.dash.load_url(urljoin(self.base, "/live/" + session + "/"), force=True)
             self.live = self.active = True
+            self.session = session
         elif action == "play":
             name = select(room, self.index)
             if not name:
@@ -163,6 +165,11 @@ class Output:
         elif self.active and not self.live and action in ("pause", "resume"):
             self.paused = action == "pause"
             self.transport = action
+
+    def recover(self, room, key):
+        if (key and self.session == key and self.active and self.live and self.owned
+                and self.device.app_id == APP_DASHCAST and room.get("recoverCast")):
+            self.command("live", room, key)
 
     def tick(self, room):
         if not self.active:
@@ -235,6 +242,7 @@ class Output:
 
 
 def main():
+    recovered = load("recover.json").get("at")
     nonce = load("request.json").get("nonce")
     devices = {}
     # Only resume an existing Promin session. Never launch over another app on boot.
@@ -254,6 +262,7 @@ def main():
                     device.start()
                     out.index = prior["output"]
                     out.live = prior.get("live", False)
+                    out.session = load("request.json").get("sessions", {}).get(uid)
                     out.expected = "" if out.live else out.base + prior["file"]
                     out.paused = prior.get("paused", False)
                     out.active = True
@@ -305,14 +314,20 @@ def main():
                                 out.command(cmd["action"], room, cmd.get("sessions", {}).get(uid))
                             except Exception as e:
                                 out.note = str(e)
-                for out in devices.values():
+                retry = load("recover.json") if room.get("recoverCast") else {}
+                fresh = retry.get("at") != recovered and abs(time.time()*1000 - retry.get("at", 0)) < 4000
+                recovered = retry.get("at")
+                for uid, out in devices.items():
                     try:
                         out.tick(room)
+                        if fresh:
+                            out.recover(room, retry.get("targets", {}).get(uid))
                     except Exception:
                         traceback.print_exc()
                         out.note = "Reconnecting"
                 publish("cast.json", {"updated": int(time.time()*1000), "devices": [
                     {"id": uid, "name": out.device.name, "state": out.note, "active": out.active,
+                     "recoverable": out.owned and out.device.app_id == APP_DASHCAST,
                      "live": out.live, "host": out.device.cast_info.host,
                      "output": out.index, "position": out.media.status.current_time,
                      "file": out.expected.removeprefix(out.base), "paused": out.paused,

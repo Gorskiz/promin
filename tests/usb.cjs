@@ -1,0 +1,80 @@
+﻿// Run after cargo build. Simulate a USB connection in an isolated test room.
+// No microphone, projector or private controller credentials are needed.
+const { chromium } = require('playwright')
+const { spawn } = require('node:child_process')
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { resolve, join } = require('node:path')
+const { once } = require('node:events')
+const assert = require('node:assert/strict')
+
+async function test() {
+  const port = require('node:net').createServer().listen(0, '127.0.0.1')
+  await once(port, 'listening')
+  const number = String(port.address().port)
+  port.close()
+  const dir = mkdtempSync(join(tmpdir(), 'promin-usb-'))
+  writeFileSync(join(dir,'keys'), 'test test-media')
+  const url = 'http://127.0.0.1:' + number + '/test/'
+  const server = spawn(process.env.PROMIN_TEST_BIN || resolve('target/debug/promin'), ['127.0.0.1'], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      PROMIN_DATA: dir, PROMIN_PORT: number },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  let browser
+  try {
+    await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => {
+      throw Error('Test server exited before startup')
+    })])
+    browser = await chromium.launch({executablePath:process.env.CHROME_BIN, args:['--enable-unsafe-swiftshader']})
+    const page = await browser.newPage({viewport:{width:390,height:844}})
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    page.setDefaultTimeout(8000)
+    let attached = false
+    await page.route(url+'state', async route => {
+      if (route.request().method() !== 'GET') return route.continue()
+      const response = await route.fetch()
+      const json = await response.json()
+      json.usbMic = json.project.audio?.usbMic === false ? {state:'off'} :
+        attached ? {state:'listening',device:'MockMic'} : {state:'waiting'}
+      await route.fulfill({response, json})
+    })
+    await page.addInitScript(() => {
+      window.requests = 0
+      navigator.mediaDevices.getUserMedia = async () => { window.requests++; throw Error('No phone mic') }
+    })
+    const click = name => page.getByRole('button',{name,exact:true}).first().click()
+    const state = async () => (await (await fetch(url+'state')).json()).project
+    const label = status => page.getByText('USB mic · '+status, {exact:true}).waitFor()
+    await page.goto(url)
+    await page.locator('#perform').click()
+    await label('Waiting for device')
+    await click('Disable USB mic')
+    await label('Off')
+    assert.equal((await state()).audio.usbMic,false)
+    await click('Enable USB mic')
+    await label('Waiting for device')
+    assert.equal((await state()).audio.usbMic,true)
+    attached = true
+    await label('Listening · MockMic')
+    assert.equal(await page.getByText('Start phone microphone').count(),0)
+    await fetch(url+'preview',{method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({level:.78,bands:{kick:.6}})})
+    await page.waitForFunction(() => document.getElementById('bass')?.value > .7)
+    attached = false
+    await label('Waiting for device')
+    assert.equal(await page.locator('#bass').count(),0)
+    await page.locator('#create').click()
+    await label('Waiting for device')
+    assert.equal(await page.evaluate(() => window.requests),0)
+    assert.deepEqual(errors,[])
+    console.log('USB controls, saved preference, live meter, disconnect and phone isolation passed')
+  } finally {
+    await browser?.close()
+    server.kill()
+    if (server.exitCode == null && !server.signalCode) await once(server, 'exit')
+    rmSync(dir,{recursive:true,force:true})
+  }
+}
+test().catch(error => { console.error(error); process.exitCode=1 })

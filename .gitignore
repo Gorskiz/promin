@@ -4,3 +4,5 @@
 promin-data/
 __pycache__/
 node_modules/
+/.promin-local/
+*.promin

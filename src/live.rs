@@ -16,7 +16,14 @@ struct Session {
     output: u64,
     started: u64,
     seen: u64,
+    healthy: u64,
+    retry: u64,
     fps: u64,
+    max_gap: u64,
+    late_frames: u64,
+    startup: Option<String>,
+    pulse_mode: Option<String>,
+    living_contours: u64,
     playing: u64,
     width: u64,
     total: u64,
@@ -32,7 +39,14 @@ impl Session {
             output,
             started: now(),
             seen: 0,
+            healthy: 0,
+            retry: 0,
             fps: 0,
+            max_gap: 0,
+            late_frames: 0,
+            startup: None,
+            pulse_mode: None,
+            living_contours: 0,
             playing: 0,
             width: 0,
             total: 0,
@@ -44,12 +58,22 @@ impl Session {
 
 #[derive(Default)]
 pub struct Live {
+    paint: [Paint; 8],
     sessions: HashMap<String, Session>,
     draft: Option<(u64, u64, V)>,
     sequence: u64,
+    motion: (u64, Vec<u16>),
 }
 
 impl Live {
+    pub fn motion(&self, t: u64) -> (u64, &[u16]) {
+        if t.saturating_sub(self.motion.0) < 600 {
+            (self.motion.0, &self.motion.1)
+        } else {
+            (0, &[])
+        }
+    }
+
     // A brief server restart should let the receiver reopen its EventSource.
     // Never replay a launch command, even when the receiver is still online.
     pub fn restore(cmd: &V, cast: &V) -> Self {
@@ -84,6 +108,38 @@ impl Live {
         })
     }
 
+    // A separate mailbox avoids overwriting operator commands. Retry only
+    // while the host-bound session is still valid. The worker checks ownership.
+    pub fn recover(&mut self, cast: &V, dir: &std::path::Path, t: u64) {
+        if t.abs_diff(cast["updated"].as_u64().unwrap_or(0)) > 5000 {
+            return;
+        }
+        let mut targets = json!({});
+        for d in cast["devices"].as_array().into_iter().flatten() {
+            if d["recoverable"] != true || d["active"] != true || d["live"] != true {
+                continue;
+            }
+            let Some(id) = d["id"].as_str() else { continue };
+            let Some(session) = self.sessions.get_mut(id) else {
+                continue;
+            };
+            let age = t.saturating_sub(session.started.max(session.healthy));
+            if age >= 15000
+                && t.saturating_sub(session.started.max(session.seen)) < 44000
+                && session.retry < 2
+                && age >= 15000 * (1 + session.retry)
+            {
+                targets[id] = json!(session.key);
+                session.retry += 1;
+            }
+        }
+        if targets.as_object().is_some_and(|o| !o.is_empty()) {
+            let message = json!({"at":t,"targets":targets});
+            if let Err(e) = atomic(dir, "recover.json", message.to_string().as_bytes()) {
+                eprintln!("Recovery failed {e}")
+            }
+        }
+    }
     pub fn status(&self, cast: &mut V) {
         let Some(devices) = cast.get_mut("devices").and_then(V::as_array_mut) else {
             return;
@@ -93,6 +149,12 @@ impl Live {
                 continue;
             }
             let session = d["id"].as_str().and_then(|id| self.sessions.get(id));
+            if let Some(stage) = session.and_then(|v| v.startup.as_ref()) {
+                d["startup"] = json!(stage);
+            }
+            if let Some(mode) = session.and_then(|v| v.pulse_mode.as_ref()) {
+                d["pulseMode"] = json!(mode);
+            }
             if let Some(v) = session
                 && now().saturating_sub(v.seen) < 4000
             {
@@ -102,7 +164,10 @@ impl Live {
                     "Live"
                 });
                 d["playing"] = json!(v.playing);
+                d["livingContours"] = json!(v.living_contours);
                 d["fps"] = json!(v.fps);
+                d["maxGap"] = json!(v.max_gap);
+                d["lateFrames"] = json!(v.late_frames);
                 d["width"] = json!(v.width);
                 d["total"] = json!(v.total);
                 d["elapsed"] = json!(v.elapsed);
@@ -162,19 +227,47 @@ pub async fn command(s: &Shared, mut cmd: V) -> Api {
 }
 
 // Never store samples or mic timing in a saved room. OSC can also drive level alone.
+const BANDS: [&str; 14] = [
+    "sub", "bass", "lowMid", "mid", "presence", "high", "energy", "kick", "snare", "hat", "vocal",
+    "build", "drop", "silence",
+];
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Meter {
     seen: u64,
     pub level: f32,
     pub tempo: u64,
     pub beat_at: u64,
+    bands: Option<[f32; 14]>,
 }
 
 impl Meter {
+    pub fn analyzed(t: u64, level: f32, bands: [f32; 14], tempo: u64, beat_at: u64) -> Self {
+        Self { seen: t, level, bands: Some(bands), tempo, beat_at }
+    }
+
+    pub fn bands(&self) -> V {
+        self.bands.map_or(V::Null, |values| {
+            V::Object(
+                BANDS
+                    .into_iter()
+                    .zip(values)
+                    .map(|(k, v)| (k.into(), json!(v)))
+                    .collect(),
+            )
+        })
+    }
     pub fn new(t: u64, level: f32, data: &V) -> Self {
         let mut meter = Self {
             seen: t,
             level: level.clamp(0., 1.),
+            bands: data["bands"].as_object().map(|obj| {
+                BANDS.map(|name| {
+                    obj.get(name)
+                        .and_then(V::as_f64)
+                        .unwrap_or_default()
+                        .clamp(0., 1.) as f32
+                })
+            }),
             ..Self::default()
         };
         if let (Some(tempo @ 60..=200), Some(beat)) =
@@ -195,9 +288,37 @@ impl Meter {
     }
 }
 
+pub async fn signals(s: &Shared, t: u64) -> (Meter, bool) {
+    let usb = s.usb.lock().await.meter(t);
+    let mut meter = match usb {
+        Some(value) => value,
+        None => s.meter.lock().await.at(t),
+    };
+    let link = s.link_clock.lock().await.at(t);
+    if link.tempo > 0 {
+        meter.tempo = link.tempo;
+        meter.beat_at = link.beat_at;
+    }
+    (meter, link.tempo > 0)
+}
+
 pub async fn preview(State(s): State<Shared>, Json(data): Json<V>) -> Api {
     if let Some(level) = data["level"].as_f64() {
         *s.meter.lock().await = Meter::new(now(), level as f32, &data);
+    }
+    if let Some(values) = data["motion"].as_array() {
+        if values.len() > 600 {
+            return Err(bad("Motion packet too large"));
+        }
+        let motion = values
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(|| bad("Invalid motion sample"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        s.live.lock().await.motion = (now(), motion);
     }
     if data["project"].is_null() {
         return Ok(Json(V::Null));
@@ -333,13 +454,72 @@ pub async fn report(
     let mut live = s.live.lock().await;
     let session = live.receiver(&key, path.source).ok_or_else(denied)?;
     session.seen = now();
+    session.pulse_mode = data["wallPulse"]
+        .as_str()
+        .filter(|s| matches!(*s, "surface" | "mesh"))
+        .map(str::to_owned);
+    session.startup = data["startup"]
+        .as_str()
+        .filter(|s| s.len() <= 48 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_owned);
     session.playing = data["playing"].as_u64().unwrap_or(0);
+    session.living_contours = data["livingContours"].as_u64().unwrap_or(0);
     session.fps = data["fps"].as_u64().unwrap_or(0).min(120);
+    session.max_gap = data["maxGap"].as_u64().unwrap_or(0);
+    session.late_frames = data["lateFrames"].as_u64().unwrap_or(0);
+    if session.fps > 0 {
+        session.healthy = session.seen;
+        session.retry = 0;
+    }
     session.width = data["width"].as_u64().unwrap_or(0).min(1280);
     session.total = data["total"].as_u64().unwrap_or(0);
     session.elapsed = data["elapsed"].as_u64().unwrap_or(0);
     session.preview = data["preview"].as_u64().unwrap_or(0);
-    Ok(Json(V::Null))
+    Ok(Json(json!({"now":now()})))
+}
+
+// Keep original indices for deck mixing without exposing the whole controller document.
+fn receiver_project(p: &V, seq: u64) -> V {
+    let mut out = json!({});
+    for k in [
+        "surfaces",
+        "active",
+        "newYearCast",
+        "newYearAt",
+        "start",
+        "grid",
+        "solo",
+        "black",
+        "intensity",
+        "saturation",
+        "bpm",
+        "mix",
+        "nextScene",
+        "transition",
+        "fx",
+        "pad",
+        "interaction",
+        "audio",
+    ] {
+        if let Some(v) = p.get(k) {
+            out[k] = v.clone();
+        }
+    }
+    if seq > 0 {
+        out["rehearsalAt"] = p["rehearsalAt"].clone();
+    }
+    let mut scenes = vec![V::Null; p["scenes"].as_array().map_or(0, Vec::len)];
+    for index in [&p["active"], &p["mix"]["index"], &p["nextScene"]] {
+        if let Some(i) = index
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|i| *i < scenes.len())
+        {
+            scenes[i] = p["scenes"][i].clone();
+        }
+    }
+    out["scenes"] = V::Array(scenes);
+    out
 }
 
 pub async fn events(
@@ -355,32 +535,124 @@ pub async fn events(
         .receiver(&key, host)
         .ok_or_else(denied)?
         .output;
+    Ok(stream_events(s, Some((key, host)), output))
+}
+
+#[derive(Default)]
+struct Paint {
+    aim: Option<(u64, [u16; 3])>,
+    generation: u64,
+    segments: Vec<[u16; 6]>,
+}
+
+impl Paint {
+    fn apply(&mut self, data: &V) -> Result<(), Error> {
+        if let Some(value) = data.get("aim") {
+            let [x, y, target]: [u16; 3] =
+                serde_json::from_value(value.clone()).map_err(|_| bad("Invalid aim"))?;
+            if x > 1280 || y > 720 || target > 1 {
+                return Err(bad("Invalid aim"));
+            }
+            self.aim = Some((now(), [x, y, target]));
+            if data.get("segments").is_none() {
+                return Ok(());
+            }
+        }
+        if data["clear"] == true {
+            self.generation += 1;
+            self.segments.clear();
+            return Ok(());
+        }
+        let batch: Vec<[u16; 6]> = serde_json::from_value(data["segments"].clone())
+            .map_err(|_| bad("Invalid spray stroke"))?;
+        if batch.is_empty()
+            || batch.len() > 64
+            || batch.iter().any(|&[x, y, u, v, color, size]| {
+                x.max(u) > 1280 || y.max(v) > 720 || color > 5 || !(3..=48).contains(&size)
+            })
+        {
+            return Err(bad("Invalid spray stroke"));
+        }
+        if self.segments.len() + batch.len() > 6000 {
+            return Err(bad("Wall full. Clear the paint to continue."));
+        }
+        self.segments.extend(batch);
+        Ok(())
+    }
+}
+
+pub async fn spray(State(s): State<Shared>, Json(data): Json<V>) -> Api {
+    let Some(output @ 1..=8) = data["output"].as_u64() else {
+        return Err(bad("Choose an output"));
+    };
+    s.live.lock().await.paint[output as usize - 1].apply(&data)?;
+    Ok(Json(V::Null))
+}
+
+pub async fn monitor(
+    State(s): State<Shared>,
+    Query(options): Query<HashMap<String, String>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let output = options
+        .get("output")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    stream_events(s, None, output.clamp(1, 8))
+}
+
+fn stream_events(
+    s: Shared,
+    key: Option<(String, IpAddr)>,
+    output: u64,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let feed = stream::unfold((s, key, None), move |(s, key, mut last)| async move {
         loop {
             if last.is_some() {
                 tokio::time::sleep(Duration::from_millis(24)).await;
             }
-            let meter = *s.meter.lock().await;
+            let (meter, _) = signals(&s, now()).await;
             let saved = s.doc.lock().await;
             let mut live = s.live.lock().await;
-            live.receiver(&key, host)?;
+            if let Some((id, host)) = &key {
+                live.receiver(id, *host)?;
+            }
             let t = now();
-            let meter = meter.at(t);
+
             let (seq, p) = live.snapshot(&saved, t);
+            let (motion_time, motion) = live.motion(t);
+            let paint = &live.paint[output as usize - 1];
+            let aim = paint.aim.filter(|(at, _)| t.saturating_sub(*at) < 1200);
+            let cursor = (paint.generation, paint.segments.len(), aim);
             let stamp = (
                 p["rev"].as_u64()?,
                 seq,
-                (meter.level, meter.tempo, meter.beat_at),
+                (
+                    meter.seen,
+                    meter.level,
+                    meter.tempo,
+                    meter.beat_at,
+                    meter.bands,
+                    motion_time,
+                    cursor,
+                ),
             );
             if last == Some(stamp) {
                 continue;
             }
-            let mut msg = json!({"now":t,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at,"preview":seq});
+            let mut msg = json!({"now":t,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at,"bands":meter.bands(),"motion":motion,"preview":seq});
+            let previous = last.map(|(_, _, signals)| signals.6);
+            if previous != Some(cursor) {
+                let start = previous
+                    .filter(|old| old.0 == cursor.0)
+                    .map_or(0, |old| old.1);
+                msg["spray"] = json!({
+                    "reset": previous.is_none_or(|old| old.0 != cursor.0),
+                    "segments": &paint.segments[start..],
+                    "aim": aim.map(|(_, point)| point),
+                });
+            }
             if last.is_none_or(|(r, q, _)| (r, q) != (stamp.0, seq)) {
-                let scene = &p["scenes"][p["active"].as_u64()? as usize];
-                msg["project"] = json!({"surfaces":p["surfaces"],"scenes":[scene],"active":0,
-                    "start":p["start"],"grid":p["grid"],"solo":p["solo"],"black":p["black"],
-                    "intensity":p["intensity"],"saturation":p["saturation"],"bpm":p["bpm"]});
+                msg["project"] = receiver_project(p, seq);
                 msg["output"] = json!(output);
                 msg["media"] = json!(s.media);
             }
@@ -390,12 +662,52 @@ pub async fn events(
             return Some((Ok(Event::default().data(msg.to_string())), (s, key, last)));
         }
     });
-    Ok(Sse::new(feed).keep_alive(KeepAlive::default()))
+    Sse::new(feed).keep_alive(KeepAlive::default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_keeps_mix_indices_and_omits_unrelated_scenes() {
+        let p = json!({"active":2,"mix":{"index":3},"nextScene":0,"scenes":[1,2,3,4],
+            "rehearsalAt":123,"newYearAt":456,"profiles":[1],"audio":{"sync":true}});
+        let out = receiver_project(&p, 0);
+        assert_eq!(out["scenes"], json!([1, null, 3, 4]));
+        assert!(out.get("profiles").is_none());
+        assert!(out.get("rehearsalAt").is_none());
+        assert_eq!(out["newYearAt"], 456);
+        assert_eq!(out["audio"], p["audio"]);
+        assert_eq!(receiver_project(&p, 1)["rehearsalAt"], 123);
+    }
+
+    #[test]
+    fn recovery_limits_retries_and_requires_ownership() {
+        let mut live = Live::default();
+        let mut session = Session::new("session".into(), "192.0.2.1".parse().unwrap(), 1);
+        session.started = 1000;
+        live.sessions.insert("tv".into(), session);
+        let dir = std::env::temp_dir().join(token());
+        std::fs::create_dir(&dir).unwrap();
+        for (t, owned, retries) in [
+            (15999, true, 0),
+            (16000, false, 0),
+            (16001, true, 1),
+            (30000, true, 1),
+            (31000, true, 2),
+            (41000, true, 2),
+        ] {
+            let cast = json!({"updated":t,"devices":[{"id":"tv","recoverable":owned,"active":true,"live":true}]});
+            live.recover(&cast, &dir, t);
+            assert_eq!(live.sessions["tv"].retry, retries);
+        }
+        let msg: V =
+            serde_json::from_slice(&std::fs::read(dir.join("recover.json")).unwrap()).unwrap();
+        assert_eq!(msg["at"], 31000);
+        std::fs::remove_file(dir.join("recover.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn mic_clock_is_transient_and_bounded() {

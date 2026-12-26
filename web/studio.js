@@ -1,4 +1,16 @@
-import { renderer, defaults, valid, warp, effects, W, H, full } from './engine.js'
+import { audioTools, layerAudioTools, updateAudio } from './audio-tools.js'
+import { mapTools as advancedMapping } from './map-tools.js'
+import { mappedWarp } from './geometry.js'
+import { paintLayer, sprayTools } from './spray.js'
+import { cameraTools, readMotion } from './camera.js'
+import { deckTools, deckFrame, stopAutoVJ } from './decks.js'
+import { fxTools } from './fx-tools.js'
+import { timelineTools } from './timeline.js'
+import { controlTools, controlFrame } from './control.js'
+import { healthTools, healthFrame, inspectImport } from './health.js'
+import { nyeNames } from './nye.js'
+import { nextHalifaxMidnight } from './countdown.js'
+import { renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
 import { microphone } from './beat.js'
 import { setupWifi, secureController } from './wifi.js'
 const $ = (id) => document.getElementById(id),
@@ -56,6 +68,34 @@ const scene = () => p.scenes[p.active],
   surface = () => p.surfaces[sel],
   layer = () => scene().layers[surface().id],
   now = () => Math.round(Date.now() + offset)
+function tools() {
+  return {
+    p, side, el, button, row, field, toggle, change, scene, layer, surface, now, say,
+    dialog, content, panel, request, invalidate, ui, queue, go, stage, media, view, cast,
+    stopAutoVJ, getClock: () => ({ ...clock, level, motion: motion ?? clock.motion }),
+    previewLive: () => { pendingPreview = true },
+    previewMapping: project => {
+      realignment = project
+      pendingPreview = true
+    },
+  }
+}
+
+function toolGroup(title, build) {
+  const box = el('details', side)
+  box.className = 'toolGroup'
+  const summary = el('summary', box, title)
+  const key = 'promin.' + mode + '.' + title
+  box.open = openGroups.has(key)
+  box.ontoggle = () => {
+    if (box.isConnected) box.open ? openGroups.add(key) : openGroups.delete(key)
+  }
+  summary.onclick = () => box.open ? openGroups.delete(key) : openGroups.add(key)
+  const body = el('div', box)
+  build({ ...tools(), side: body })
+}
+
+const openGroups = new Set()
 function say(msg) {
   const n = $('notice')
   ;(panel.open ? content : document.body).append(n)
@@ -102,7 +142,8 @@ async function save() {
   saving = true
   dirty = false
   try {
-    p.rev = await request('state', p)
+    const { pad, ...saved } = p
+    p.rev = await request('state', saved)
     if (!dirty) $('saved').textContent = 'Saved'
   } catch (e) {
     dirty = true
@@ -138,6 +179,30 @@ function restore(from, to) {
   ui()
   queue()
 }
+let linkClock
+let usbMic, usbStream
+function updateUsb(next) {
+  if (usbMic?.state === next?.state && usbMic?.device === next?.device) return
+  usbMic = next
+  if (next?.state === 'listening') {
+    if (audio) stopMic()
+    if (!usbStream) {
+      usbStream = new EventSource('monitor?output=' + view)
+      usbStream.onmessage = event => {
+        if (usbStream !== event.target) return
+        const data = JSON.parse(event.data)
+        signalsAt = performance.now()
+        clock = { tempo: data.tempo, beatAt: data.beatAt, bands: data.bands, motion: data.motion }
+        level = data.level
+      }
+    }
+  } else if (usbStream) {
+    usbStream.close()
+    usbStream = null
+    signalsAt = -Infinity
+  }
+  if (p && $('micControls')) ui()
+}
 let polling = false,
   clock = {},
   starting = false
@@ -163,9 +228,11 @@ async function poll() {
       $('deploy').title = live ? live.name + ' · ' + live.state : 'Projection output'
     }
     media = s.media
-    if (!audio) {
+    if (!output) updateUsb(s.usbMic)
+    linkClock = s.linked ? {tempo:s.tempo, beatAt:s.beatAt, seen:performance.now()} : null
+    if (!audio && ((!output && !usbStream) || performance.now() - signalsAt > 600)) {
       level = s.level || 0
-      clock = { tempo: s.tempo, beatAt: s.beatAt }
+      clock = { tempo: s.tempo, beatAt: s.beatAt, bands: s.bands, motion: s.motion }
     }
     if (!p) {
       p = s.project.version ? s.project : defaults()
@@ -187,11 +254,26 @@ async function poll() {
     polling = false
   }
 }
+let motion = null, lastMotion = 0, hdmiDraft = null, signalsAt = -Infinity
 await poll()
-const draw = renderer(stage, (file) => media + '/' + file)
+const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file)
 if (output) {
   document.body.className = 'output'
-  stage.onclick = () => stage.requestFullscreen()
+  if (new URLSearchParams(location.search).has('gpu')) {
+    stage.width = 1920
+    stage.height = 1080
+  }
+  const paint = paintLayer(stage)
+  const signals = new EventSource('monitor?output=' + output)
+  signals.onmessage = event => {
+    const update = JSON.parse(event.data)
+    paint.update(update.spray)
+    signalsAt = performance.now()
+    if (update.project) hdmiDraft = update.preview ? { ...update.project, rev: p.rev } : null
+    clock = { tempo: update.tempo, beatAt: update.beatAt, bands: update.bands, motion: update.motion }
+    level = update.level
+  }
+  stage.onclick = () => document.documentElement.requestFullscreen()
 }
 let last = 0,
   captureProject
@@ -201,18 +283,20 @@ let pendingPreview = false,
   lastGeometry = 0,
   realignment = null
 // Coalesce pointer events and never queue a backlog behind a slow connection.
-function preview(time) {
+function preview(time, mic) {
   if (output || previewing || conflict || recording || time - lastPreview < 32) return
   const geometry = pendingPreview || ((drag || tuning || realignment) && time - lastGeometry > 500)
-  if (!geometry && !audio) return
-  if (!audio && !cast?.devices?.some((d) => d.live && d.active)) return
+  const sendMotion = motion != null && time - lastMotion >= 55
+  if (!geometry && !audio && !sendMotion) return
+  if (sendMotion) lastMotion = time
   lastPreview = time
   if (geometry) lastGeometry = time
   previewing = true
   pendingPreview = false
   request('preview', {
     project: geometry ? realignment || p : undefined,
-    ...(audio ? clock : {}),
+    ...mic,
+    ...(sendMotion ? { motion } : {}),
   })
     .catch(() => {
       pendingPreview = !!drag || tuning
@@ -223,11 +307,18 @@ function preview(time) {
 }
 function frame(time) {
   requestAnimationFrame(frame)
-  if (time - last < 30) return
+  if (!output && time - last < 30) return
   last = time
-  if (audio) {
-    clock = audio.read(now())
+  const mic = audio?.read(now(), p.audio)
+  if (mic) {
+    clock = { ...mic }
+    if (linkClock && time - linkClock.seen < 1200) {
+      clock.tempo = linkClock.tempo
+      clock.beatAt = linkClock.beatAt
+    }
     level = clock.level
+  }
+  if (mic || usbStream) {
     if ($('bass')) {
       $('bass').value = level
       const label = clock.tempo ? 'Use ' + clock.tempo + ' BPM' : 'Listening\u2026'
@@ -235,8 +326,26 @@ function frame(time) {
       $('match').disabled = !clock.tempo
     }
   }
-  preview(time)
-  draw(captureProject || p, now(), view, level, false, clock)
+  if ((output || usbStream) && time - signalsAt > 600) {
+    clock = {}
+    level = 0
+  }
+  if (!output) {
+    motion = readMotion()
+    const api = tools()
+    updateAudio(clock)
+    controlFrame(api)
+    if (!recording && !conflict) deckFrame(api)
+    healthFrame(api)
+    preview(time, mic)
+  }
+  const live = hdmiDraft && time - signalsAt < 1600 && hdmiDraft.rev === p.rev ? hdmiDraft : p
+  const source = captureProject || realignment || live
+  if (output) document.body.classList.toggle('hidePaint', !!(source.black || source.grid))
+  draw(source, now(), view, level, false, {
+    ...clock, motion: motion ?? clock.motion,
+    tempo: source.audio?.sync === false ? 0 : clock.tempo,
+  })
 }
 requestAnimationFrame(frame)
 setInterval(poll, output ? 180 : 850)
@@ -301,6 +410,8 @@ function toggle(box, title, obj, key, geo = false) {
 }
 function go(i) {
   change(() => {
+    delete p.mix
+    delete p.nextScene
     p.active = (i + p.scenes.length) % p.scenes.length
     p.start = now()
     p.grid = false
@@ -350,6 +461,7 @@ function mapTools(s) {
     () => change(() => (p.solo = p.solo === s.id ? null : s.id)),
     p.solo === s.id,
   )
+  advancedMapping(tools())
   if (s.locked) return
   button(side, 'Realign room', realign)
   const arrows = row(side)
@@ -446,9 +558,11 @@ function dateField(label, obj, key) {
 }
 function assignSource(b, file) {
   const asset = p.assets.find((a) => a.file === file)
-  if (b.beats) b.react = false
+  b.react = (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
   b.source = file
   delete b.cast
+  delete b.contour
+  if (asset?.contour) b.contour = {...asset.contour, source: file}
   delete b.beats
   if (asset?.cast) b.cast = asset.cast
   if (asset?.beats) {
@@ -464,49 +578,124 @@ function assignSource(b, file) {
   invalidate()
 }
 function browse() {
-  dialog('Media library')
+  dialog('Choose a source')
+  const sources = effects.map((file) => ({
+    file, name: file, group: nyeNames.includes(file) ? 'New Year' : festive.includes(file) ? 'Christmas' :
+      ['Solid', 'Grid', 'Countdown'].includes(file) ? 'Tools' : 'Patterns',
+  })).concat(p.assets)
   const search = el('input', content)
   search.type = 'search'
-  search.placeholder = 'Search media'
+  search.placeholder = 'Search patterns and media'
   search.setAttribute('aria-label', 'Search media')
   const group = el('select', content)
   group.setAttribute('aria-label', 'Collection')
   group.add(new Option('All collections', ''))
   const collection = (a) => a.group || 'Imports'
-  for (const name of [...new Set(p.assets.map(collection))].sort())
-    group.add(new Option(name, name))
-  const grid = el('div', content)
-  grid.className = 'library'
-  function refresh() {
-    grid.replaceChildren()
-    for (const a of p.assets) {
-      if (group.value && collection(a) !== group.value) continue
-      if (!(a.name + ' ' + collection(a)).toLowerCase().includes(search.value.trim().toLowerCase()))
-        continue
-      const item = button(
-        grid,
-        '',
-        () => {
-          if (!p.assets.some((asset) => asset.file === a.file))
-            return say('Media has changed. Reopen the library.')
-          panel.close()
-          change(() => assignSource(layer(), a.file))
-        },
-        layer().source === a.file,
-      )
-      if (/^\d+\.jpg$/.test(a.poster)) {
-        const img = el('img', item)
-        img.alt = ''
-        img.loading = 'lazy'
-        img.src = media + '/' + a.poster
-      }
-      el('span', item, a.name)
-      el('small', item, collection(a))
+  const groups = [...new Set(sources.map(collection))]
+  // Keep wall-ready loops together before the source footage and utility tools.
+  const featured = ['TouchDesigner', 'Polar Voltage', 'New Year', 'New Year Cast', 'Christmas']
+  const rank = name => featured.includes(name) ? featured.indexOf(name) : featured.length
+  groups.sort((a, b) => rank(a) - rank(b))
+  for (const name of groups) group.add(new Option(name, name))
+  const results = el('div', content)
+  const visible = new Set()
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!target.isConnected) continue
+      if (target.tagName === 'VIDEO') {
+        if (isIntersecting && !target.src) target.src = target.dataset.url
+        else if (!isIntersecting && target.src) {
+          target.removeAttribute('src')
+          target.load()
+        }
+      } else if (isIntersecting) visible.add(target)
+      else visible.delete(target)
     }
-    if (!grid.childElementCount) el('p', grid, 'No matching media')
+  })
+  function animate() {
+    if (!panel.open || !results.isConnected) return
+    const t = performance.now() / 1000
+    for (const canvas of visible) {
+      const c = canvas.getContext('2d')
+      c.save()
+      c.scale(canvas.width / W, canvas.height / H)
+      pattern(c, { source: canvas.dataset.source, color: layer().color, until: 83000 },
+        t, (t * 2) % 1, 0, 'Grid', true)
+      c.restore()
+    }
+    setTimeout(animate, 100)
+  }
+  panel.addEventListener('close', () => {
+    observer.disconnect()
+    results.replaceChildren()
+  }, { once: true })
+  function card(grid, a) {
+    const item = button(grid, '', () => {
+      if (!effects.includes(a.file) && !p.assets.some((asset) => asset.file === a.file))
+        return say('Media has changed. Reopen the library.')
+      panel.close()
+      change(() => assignSource(layer(), a.file))
+    }, layer().source === a.file)
+    if (effects.includes(a.file)) {
+      const canvas = el('canvas', item)
+      canvas.width = 320
+      canvas.height = 180
+      canvas.dataset.source = a.file
+      observer.observe(canvas)
+    } else if (/^\d+\.jpg$/.test(a.poster) || !/\.(mp4|webm)$/i.test(a.file)) {
+      const img = el('img', item)
+      img.alt = ''
+      img.loading = 'lazy'
+      img.src = media + '/' + (/^\d+\.jpg$/.test(a.poster) ? a.poster : a.file)
+    } else {
+      const video = el('video', item)
+      video.muted = video.playsInline = true
+      video.preload = 'metadata'
+      video.dataset.url = media + '/' + a.file + '#t=0.1'
+      observer.observe(video)
+    }
+    el('span', item, a.name)
+  }
+  function refresh() {
+    observer.disconnect()
+    visible.clear()
+    results.replaceChildren()
+    const query = search.value.trim().toLowerCase()
+    for (const name of groups) {
+      if (group.value && name !== group.value) continue
+      const matches = sources.filter(a => collection(a) === name &&
+        (a.name + ' ' + name).toLowerCase().includes(query))
+      if (!matches.length) continue
+      el('h3', results, name)
+      const grid = el('div', results)
+      grid.className = 'library'
+      // The wall catalog labels variants with a middle dot even without a base clip.
+      const title = a => a.name.toLowerCase().replace(/\.(mp4|webm|png|jpe?g|webp)$/, '').trim()
+      const families = new Map()
+      for (const a of matches.slice().sort((a,b) => title(a).length - title(b).length)) {
+        const key = title(a).split(/\s+\u00b7\s+/)[0]
+        const base = [...families.keys()].find(k => key === k ||
+          (k.length >= 3 && key.startsWith(k) && /^[ _-]/.test(key.slice(k.length))))
+        if (base === undefined) families.set(key, [a])
+        else families.get(base).push(a)
+      }
+      const ordered = [...families.values()].sort(([a], [b]) => matches.indexOf(a) - matches.indexOf(b))
+      for (const [first, ...variants] of ordered) {
+        const box = el('div', grid)
+        card(box, first)
+        if (variants.length) {
+          const more = el('details', box)
+          el('summary', more, variants.length + ' more versions')
+          more.open = variants.some(a => a.file === layer().source)
+          for (const a of variants) card(more, a)
+        }
+      }
+    }
+    if (!results.childElementCount) el('p', results, 'No matching sources')
   }
   search.oninput = group.onchange = refresh
   refresh()
+  animate()
 }
 
 function stopMic() {
@@ -539,6 +728,7 @@ async function startMic() {
   starting = true
   try {
     audio = await microphone()
+    if (usbStream) return stopMic()
     audio.stream.getAudioTracks()[0].onended = stopMic
     ui()
   } catch (e) {
@@ -552,14 +742,24 @@ async function startMic() {
   }
 }
 function micTools() {
+  if (usbMic) {
+    const enabled = p.audio?.usbMic !== false
+    const state = {waiting: 'Waiting for device', listening: 'Listening', retrying: 'Retrying', off: 'Off'}
+    el('small', side, ['USB mic', state[usbMic.state], usbMic.device].filter(Boolean).join(' · '))
+    button(row(side), enabled ? 'Disable USB mic' : 'Enable USB mic', () => change(() => {
+      p.audio ??= {}
+      p.audio.usbMic = !enabled
+    }), enabled)
+  }
   const controls = row(side)
-  button(
+  controls.id = 'micControls'
+  if (!usbStream) button(
     controls,
-    audio ? 'Stop microphone' : 'Start microphone',
+    audio ? 'Stop microphone' : usbMic ? 'Start phone microphone' : 'Start microphone',
     audio ? stopMic : startMic,
     !!audio,
   )
-  if (audio) {
+  if (audio || usbStream) {
     const meter = el('meter', controls)
     meter.id = 'bass'
     meter.setAttribute('aria-label', 'Bass level')
@@ -575,18 +775,16 @@ function micTools() {
   el(
     'p',
     side,
-    audio
+    usbStream ? 'The board listens even when this page closes. Only audio levels and timing are shared.'
+    : audio
       ? 'Keep this page open. Reactive layers follow the mic. Tap the tempo to save it for playback.'
-      : 'Only level and beat timing are shared. No audio is sent or saved.',
+      : 'Only numeric audio levels and timing are shared. No audio is sent or saved.',
   )
 }
 function createTools(b) {
-  const source = field('Source', b, 'source', 'select', [
-    ...effects,
-    ...p.assets.map((a) => [a.file, a.name]),
-  ])
-  source.onchange = () => change(() => assignSource(b, source.value))
-  if (p.assets.length) button(side, 'Browse library \u00b7 ' + p.assets.length, browse)
+  const current = p.assets.find(a => a.file === b.source)?.name || b.source
+  button(side, 'Browse library \u00b7 ' + current, browse).className = 'sourcePicker'
+  if (b.source === 'Santa Shuffle') el('small', side, 'Dancing Santa by FG-A.com')
   button(side, 'Import media', () => $('upload').click())
   if (effects.includes(b.source)) {
     field('Ink', b, 'color', 'color')
@@ -605,7 +803,19 @@ function createTools(b) {
   field('Speed', b, 'speed', 'range', [0.25, 4, 0.05])
   const r = row(side)
   toggle(r, 'Span', b, 'span')
-  toggle(r, 'Audio reactive', b, 'react')
+  if (b.contour) {
+    toggle(r, 'Wall pulse', scene(), 'wallPulse')
+    if (b.contour.details && scene().wallPulse) toggle(r, 'Object animation', scene(), 'objectMotion')
+    else if (b.contour.motion) toggle(r, 'Living contours', scene(), 'livingContours')
+    if (scene().wallPulse)
+      el('small', side, scene().objectMotion
+        ? 'Speed controls this painting. Beats send color across the entire wall.'
+        : 'Outlines stay white between beats. Each beat sends color across all contour maps.')
+  }
+  if (!b.contour || !scene().wallPulse) toggle(r, 'Audio reactive', b, 'react')
+  toolGroup('Audio routing', layerAudioTools)
+  toolGroup('Interactive camera', cameraTools)
+  toolGroup('Desktop studio', studioTools)
   micTools()
   button(side, 'Apply across surfaces', () =>
     change(() => {
@@ -614,9 +824,76 @@ function createTools(b) {
     }),
   )
 }
+let sharingWindow = null
+function stopWindow() {
+  const session = sharingWindow
+  sharingWindow = null
+  session?.abort.abort()
+  session?.stream.getTracks().forEach(track => track.stop())
+  if (session) ui()
+}
+window.addEventListener('pagehide', stopWindow)
+async function startWindow() {
+  if (!navigator.mediaDevices?.getDisplayMedia)
+    return say('Open the HTTPS controller or localhost in a desktop browser.')
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface: 'window', frameRate: { max: 30 } }, audio: false,
+      selfBrowserSurface: 'exclude', monitorTypeSurfaces: 'exclude',
+    })
+    const session = sharingWindow = { stream, abort: new AbortController() }
+    const video = document.createElement('video')
+    video.muted = true
+    video.srcObject = stream
+    stream.getVideoTracks()[0].onended = stopWindow
+    await video.play()
+    if (sharingWindow !== session) return
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d', { alpha: false })
+    change(() => assignSource(layer(), 'Studio feed'))
+    while (sharingWindow === session) {
+      const started = performance.now()
+      const scale = Math.min(1, 1920 / video.videoWidth, 1080 / video.videoHeight)
+      const width = Math.round(video.videoWidth * scale)
+      const height = Math.round(video.videoHeight * scale)
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width
+        canvas.height = height
+      }
+      ctx.drawImage(video, 0, 0, width, height)
+      const frame = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .85))
+      if (!frame) throw Error('Capture failed')
+      const res = await fetch('studio-feed', { method: 'POST', body: frame, signal: session.abort.signal })
+      if (!res.ok) throw Error('Frame rejected')
+      await res.text()
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, 33 - performance.now() + started)))
+    }
+  } catch (e) {
+    if (sharingWindow?.stream === stream) stopWindow()
+    if (!['AbortError','NotAllowedError'].includes(e.name)) say('Unable to stream the selected window.')
+  }
+}
+function studioTools({side}) {
+  el('p', side, 'Choose a TouchDesigner output window. Its image is sent to this Promin server and private HDMI controllers until you stop sharing. Cast shows a grid instead.')
+  button(side, sharingWindow ? 'Stop window sharing' : 'Share a window', sharingWindow ? stopWindow : startWindow, !!sharingWindow)
+  button(side, 'Use Studio feed', () => change(() => assignSource(layer(), 'Studio feed')), layer().source === 'Studio feed')
+  button(side, 'Open GPU output', () => window.open('?output=' + view + '&gpu=1', '_blank', 'noopener'))
+}
+
 function performTools() {
   p.intensity ??= 1
   p.saturation ??= 1
+  deckTools(tools())
+  toolGroup('Spray can', sprayTools)
+  toolGroup('Effects rack', fxTools)
+  toolGroup('Audio analyzer', audioTools)
+  toolGroup('Show timeline', timelineTools)
+  toolGroup('MIDI and lighting', controlTools)
+  toolGroup('Show diagnostics', api => {
+    toggle(api.side, 'Reconnect stalled Cast sessions', p, 'recoverCast')
+    healthTools(api)
+  })
   const presets = row(side)
   for (const [name, brightness, saturation] of [
     ['Original', 1, 1],
@@ -639,6 +916,38 @@ function performTools() {
   field('Master brightness', p, 'intensity', 'range', [0, 3, 0.01], true)
   field('Saturation', p, 'saturation', 'range', [0, 2, 0.01], true)
   el('p', side, 'Applies to all scenes and outputs. Above 100%, brightness lifts midtones.')
+  el('hr', side)
+  el('h2', side, 'New Year in Halifax')
+  const target = p.newYearAt || nextHalifaxMidnight(now())
+  const year = new Date(target).getUTCFullYear()
+  el('p', side, 'Dec 31, ' + (year - 1) + ' at 11:55 PM Atlantic. Live outputs switch to a five-minute countdown, fireworks and Midnight Bloom. Blackout stays available.')
+  button(side, p.newYearAt ? 'Disarm and return to scenes' : 'Arm New Year ' + year, () =>
+    change(() => {
+      if (p.newYearAt) delete p.newYearAt
+      else p.newYearAt = target
+    }), !!p.newYearAt)
+  button(side, 'Preview countdown on this device', () => {
+    dialog('New Year preview')
+    const screen = el('canvas', content)
+    screen.width = 960
+    screen.height = 540
+    screen.style.width = '100%'
+    const ctx = screen.getContext('2d')
+    const start = performance.now()
+    function previewFrame(stamp) {
+      if (!panel.open || !screen.isConnected) return
+      const elapsed = (stamp - start) / 1000
+      const seconds = elapsed < 22 ? elapsed - 12 : elapsed + 35
+      const b = { source: seconds < 60 ? 'Midnight' : nyeNames[0], target, color: '#ffbf52' }
+      ctx.save()
+      ctx.scale(.75, .75)
+      pattern(ctx, b, seconds - 60, 0, target + seconds * 1000, '', false, level)
+      ctx.restore()
+      requestAnimationFrame(previewFrame)
+    }
+    el('p', content, 'Final 12 seconds, fireworks and finale. Skips ahead during the celebration. The wall keeps playing.')
+    requestAnimationFrame(previewFrame)
+  })
   el('hr', side)
   el('h2', side, 'Playback')
   el('p', side, 'Next · ' + p.scenes[(p.active + 1) % p.scenes.length].name)
@@ -784,7 +1093,7 @@ function overlay() {
   })
   const s = surface()
   if (s.hidden || (s.output && s.output !== view) || s.locked) return
-  const project = warp(s.points)
+  const project = mappedWarp(s, warp)
   if (masking && s.mask?.length)
     node('polygon', {
       points: s.mask
@@ -828,7 +1137,7 @@ function point(e) {
   return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]
 }
 function invert(s, x, y) {
-  const f = warp(s.points)
+  const f = mappedWarp(s, warp)
   let u = 0.5,
     v = 0.5
   for (let i = 0; i < 12; i++) {
@@ -963,6 +1272,7 @@ $('addScene').onclick = () =>
   change(() => {
     const c = copy(scene())
     c.name = 'Scene ' + (p.scenes.length + 1)
+    delete c.timelineId
     delete c.at
     p.active = p.scenes.push(c) - 1
     p.start = now()
@@ -1141,10 +1451,12 @@ $('upload').onchange = async (e) => {
   for (const f of e.target.files) {
     say('Uploading ' + f.name)
     const file = await request('upload/' + f.name.split('.').pop().toLowerCase(), f)
+    const asset = { file, name: f.name }
     change(() => {
-      p.assets.push({ file, name: f.name })
+      p.assets.push(asset)
       assignSource(layer(), file)
     })
+    await inspectImport(tools(), asset)
   }
   e.target.value = ''
 }
@@ -1270,6 +1582,7 @@ $('deploy').onclick = () => {
     content,
     'Cast live replaces playback on the selected screens. Drag corners in Map, switch scenes or adjust effects while projecting.',
   )
+  button(content, 'Desktop GPU output (1080p)', () => window.open('?output=' + view + '&gpu=1', '_blank', 'noopener'))
   button(content, 'Open HDMI window ↗', () => window.open('?output=' + view, '_blank', 'noopener'))
   el('hr', content)
   const clips = el('details', content)

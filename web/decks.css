@@ -1,0 +1,159 @@
+/* Give the two buses room, including in a narrow side-by-side window. */
+@media (min-width: 801px) {
+  main:has(#decks) {
+    grid-template-columns: clamp(144px, 15vw, 208px) minmax(0, 1fr) clamp(344px, 34vw, 540px);
+  }
+}
+@media (max-width: 800px) {
+  main:has(#decks) #stage {
+    position: static;
+  }
+  main:has(#decks) #viewport:not(:has(:fullscreen)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  main:has(#decks) #list, main:has(#decks) .foot { display: none }
+  main:has(#decks) #inspector { padding-inline: 10px }
+}
+#decks {
+  --live: #ff9e8a;
+  --cue: #80e7d4;
+  --rail: #10141b;
+  --key: #303844;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+#decks :is(button, select, summary) {
+  min-height: 44px;
+  padding: 7px;
+  touch-action: manipulation;
+  font-size: 13px;
+}
+#decks :is(button, select, input, summary):focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+#decks :is(button, select):active { background: #435269 }
+#decks label, #decks h3 { margin: 0; min-width: 0 }
+.deck-pair, .deck-transport, .deck-pads {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.deck-monitors > div {
+  min-width: 0;
+  border-radius: 6px;
+  background: var(--rail);
+  color: var(--live);
+  overflow: hidden;
+}
+.deck-monitors > div + div { color: var(--cue) }
+.deck-monitors b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-bottom: 2px solid currentColor;
+}
+.deck-monitors canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: black;
+}
+.deck-transport {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+}
+.deck-transport b { text-align: center; font-size: 14px }
+.deck-transport label { font-size: 0; gap: 0 }
+#decks .deck-black { background: #090b0e; border-color: #647082 }
+#decks .deck-black.lit { background: #ac362e; color: white }
+#decks .deck-take { background: var(--cue); color: #0c2c2c; font-size: 16px }
+#decks .deck-take:active { background: #c9fff3 }
+#decks .deck-range {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 43px;
+  align-items: center;
+  color: var(--paper);
+}
+.deck-range span { grid-column: 3; text-align: right; font-weight: 600 }
+#decks .deck-range input {
+  grid-area: 1 / 2;
+  height: 44px;
+  margin: 0;
+  appearance: none;
+  background: repeating-linear-gradient(to right, #78818d 0 1px, transparent 1px 10%) center / 99% 12px no-repeat,
+    linear-gradient(var(--rail), var(--rail)) center / 100% 6px no-repeat;
+  touch-action: pan-y;
+}
+.deck-range input::-webkit-slider-thumb {
+  appearance: none;
+  width: 26px;
+  height: 36px;
+  border: 1px solid #f5ffff;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--cue) 46%, #243541 46% 54%, var(--cue) 54%);
+  box-shadow: 0 2px 4px #0008;
+}
+.deck-range input::-moz-range-thumb {
+  width: 24px;
+  height: 34px;
+  background: var(--cue);
+}
+.deck-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.deck-bar meter { width: 50%; accent-color: var(--cue) }
+.deck-pads {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-height: 188px;
+  overflow: auto;
+  padding-bottom: 2px;
+}
+#decks .deck-pads button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--key);
+  min-height: 56px;
+  text-align: left;
+  line-height: 1.2;
+  box-shadow: inset 0 -3px #0003;
+}
+.deck-pads span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.deck-pads small { display: block; font-size: 11px; margin-bottom: 5px; color: inherit }
+#decks .deck-pads .current { opacity: 1; border-color: var(--live); color: var(--live); background: #422d30 }
+#decks .deck-pads .cued { border-color: var(--cue); color: var(--cue); background: #1b403e }
+#decks .deck-fx button {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  text-align: center;
+  font-size: 12px;
+  min-height: 48px;
+}
+#decks .deck-fx { max-height: none }
+#decks .deck-pads button.held { background: var(--accent); color: var(--rail) }
+#decks details small { display: block; margin: 10px 0 }
+#decks details .deck-pair { margin-bottom: 10px }
+#decks summary { cursor: pointer; color: var(--accent) }
+@container (min-width: 352px) {
+  .deck-pads { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+}
+@media (hover: hover) {
+  #decks button:hover:not(:disabled) { filter: brightness(1.2) }
+}

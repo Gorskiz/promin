@@ -16,6 +16,21 @@ Anyone with the studio URL can control the show and upload files. Use a trusted 
 4. **Perform.** Use Go, Previous, Blackout or Restore. The playlist advances on the server even after the browser closes. Each scene also accepts a one-time local start time. Schedule changes require accurate system clocks. Reload after a save conflict. Export the local layout first if needed.
 5. **Output.** Choose the projector number. A surface assigned to zero appears on every output. Assign other surfaces to individual outputs and use edge fades where images overlap.
 
+### Live show controls
+
+- **Perform** opens the [live decks and Auto VJ](docs/decks.md). Cue a scene privately, then take it on a beat or blend it with the crossfader. Keep one controller in the foreground for Auto VJ, live cues and held effects. Existing rooms keep cuts until you choose a transition. New rooms start with a 1.2 second crossfade.
+- **Perform → Effects rack** stacks [GPU effects](docs/fx.md). Test heavy combinations at the receiver before the show. **Audio analyzer** displays the signals available to [layer audio routing](docs/audio.md) in Create.
+- **Perform / Spray can** lets you [paint over a live output](docs/interaction.md#spray-can) with phone motion or touch.
+- **Map** includes [mesh and curve editing, calibration and profiles](docs/mapping.md). In **Create → Interactive camera**, choose a [motion effect](docs/interaction.md). The controller sends motion samples and keeps the camera image local.
+- **Perform → Show timeline** opens the [server schedule and rehearsal tools](docs/timeline.md). **MIDI and lighting** provides [MIDI Learn, OSC, timecode, optional Ableton Link and Art-Net setup](docs/control.md). External network controls require explicit configuration.
+- **Perform → Show diagnostics** runs [pre-show checks, loop analysis and installation backups](docs/health.md). Choose an emergency scene before opening the doors. Keep backup downloads private.
+
+### Live TouchDesigner window
+
+On a desktop using localhost or HTTPS, select a surface, open **Create → Desktop studio → Share a window** and select the TouchDesigner output. Share only the intended window. Promin sends its images to the server for private controllers and HDMI outputs. Audio is separate. Keep the sharing tab open. Use **Stop window sharing** to end capture and switch the surface to another source to clear the last image.
+
+Use **Output → Desktop GPU output (1080p)** on the display computer and click the output for fullscreen. This uses browser window capture and JPEG streaming. It does not require a TouchDesigner plugin or provide native Spout transport. Live Cast displays a grid for this source. Use an exported loop for Cast or unattended playback.
+
 ### Brightness and color
 
 Open **Perform → Picture** while watching the projection. **Original** sets both sliders to 100%. **Vivid** sets master brightness to 200% and saturation to 125%. Below 100%, master brightness fades the picture. Above 100%, it lifts dim and midrange colors while keeping black and white fixed. This changes the signal sent to the projector. The projector still sets the maximum light output.
@@ -42,11 +57,23 @@ Some Cast receivers decode video but give WebGL black frames. For MP4 and WebM c
 
 The cache lives alongside the clip in directories ending in `.frames` or `.frames-<size>`. It can be rebuilt after removal while the service is stopped. When FFmpeg is unavailable or a clip exceeds the limit, playback falls back to native video, which can appear black on affected devices.
 
+### New Year in Halifax
+
+In **Perform**, arm New Year for the next January 1 in America/Halifax. Use **Preview countdown on this device** to rehearse without affecting the wall. Keep HDMI or Cast live running. Recorded clips cannot take over automatically. The board needs a synchronized clock. The live receiver estimates clock offset from the quickest recent round trip and advances with a monotonic timer.
+
+At 11:55 PM Atlantic the countdown replaces the current show across mapped outputs. The last ten seconds use full-size digits. At midnight the year arrives with fireworks, then Midnight Bloom takes over after one minute. Blackout still works. Choose **Disarm and return to scenes** to leave the finale. The stored time is for one event. Arm it again next year.
+
+The New Year collection provides five procedural eight-second loops. The installed wall also has **New Year Cast** video versions and **Polar Voltage** TouchDesigner loops. Media is local to the board. Bass changes the live geometry of procedural scenes and the zoom and color of rendered loops. For slower receivers, the optional room field `newYearCast` points to the eight-second Midnight Bloom video. The receiver prepares it during the fireworks and falls back to the native effect if frames are unavailable.
+
 ### Media and microphone
 
-Use **Create ? Browse library** to search imported media by name or collection. Selecting a clip changes the current layer. Use **Apply across surfaces** to repeat it. The gallery accepts optional asset fields `group`, `poster` (a local JPG filename), `portrait` and `cast` (a smaller copy for Cast). Set `beats` to the number of beats in a seamless loop to enable tempo following. Keep the same duration in both copies. Personal media stays on the server and is separate from this repository.
+Open **Create** and choose **Browse library** for animated patterns and media thumbnails. Search by name or collection. Related titles such as Bayou and Bayou Tidal share a card when the collection includes a base title or uses a middle dot to separate variant names. Selecting a clip changes the current layer. Use **Apply across surfaces** to repeat it. The gallery accepts optional asset fields `group`, `poster` (a local JPG filename), `portrait` and `cast` (a smaller copy for Cast). Set `beats` to the number of beats in a seamless loop to enable tempo following. Keep the same duration in both copies. Personal media stays on the server and is separate from this repository.
 
-On HTTPS or localhost, tap **Start microphone** in Create or Perform and allow access. Keep the controller in the foreground. Turn on **Audio reactive** for the layers you want to drive. The browser shares bass level and estimated beat timing with Promin. Audio stays on the phone. OSC levels also work. Meter data expires after 600 ms without updates.
+**Christmas** includes Candy Spiral, Frost Bloom and Santa Shuffle. All three run on an eight-second cycle at normal speed. Santa Shuffle uses the four frames of [FG-A's dancing Santa](https://www.fg-a.com/christmas2.htm) from [santa-dancing-1.gif](https://www.fg-a.com/christmas/santa-dancing-1.gif), packed locally for offline playback.
+
+Newly selected Christmas patterns and imports start with **Audio reactive** enabled. Bass changes the patterns' shapes and sparkles, and adds zoom and color to rendered media. Disable it for a fixed loop. Existing saved layers keep their settings.
+
+On HTTPS or localhost, tap **Start microphone** in Create or Perform and allow access. Keep the controller in the foreground. Turn on **Audio reactive** for the layers you want to drive. The browser shares numeric frequency levels, cues and estimated beat timing with Promin. Audio stays on the phone. OSC levels also work. Meter data expires after 600 ms without updates.
 
 Pulse and beat-counted loops follow the live tempo. With a steady bass rhythm, **Use BPM** saves the estimate as the room tempo for Pulse. Detection can miss beats or follow half-time. Use the manual BPM field in Perform if needed.
 
@@ -66,5 +93,7 @@ The default data directory is `promin-data`. Override it with `PROMIN_DATA` and 
 - With PyChromecast 14.1.1 installed, run `python -m unittest discover -s tests`.
 - For the browser test, install Playwright and Chromium. Start a disposable localhost server with an empty data directory. Set `PROMIN_TEST_URL` to its full printed URL and run `node tests/studio.cjs`. Optionally set `CHROME_BIN` to a Chromium executable. The test edits the room and renders media. Run `node tests/create.cjs` against another fresh room to test mobile nudges, gallery selection and simulated beat levels.
 - For `node tests/live.cjs`, start a fresh disposable localhost server with no Cast worker. Set `PROMIN_DATA` to the same empty data directory for both processes and use the new `PROMIN_TEST_URL`. The test simulates discovery and opens a second browser page as the receiver.
+
+- Run `node tests/integration.cjs` against another fresh room for desktop sharing, HDMI pixels and transient inputs. Run `python -B tests/control.py` after building for loopback control and lighting checks. The individual guides include feature tests.
 
 [Product research](docs/projection-mapping-research.md) describes design references and proposed work. [MIT license](LICENSE).

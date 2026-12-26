@@ -1,0 +1,43 @@
+# Interactive projections
+
+## Set up the camera
+
+1. Open the controller over HTTPS or on localhost. In **Create**, select the surface you want to change. Open **Interactive camera** and choose **Interactive projection** to replace that layer's source. Selecting the source alone leaves the camera off.
+2. Aim a stationary webcam at the performers against a contrasting background. Keep the projected image out of the shot. Leave room for outstretched arms and keep the empty background visible around the dancer.
+3. Choose **Start camera**, allow video access and leave the frame for two seconds. When the controller says it is ready, step into view. The preview shows the shared silhouette in blue and moving regions in mint.
+4. Choose an interaction. **Mirror camera** reverses horizontal movement. Raise **Sensitivity** if parts of the body disappear. Lower it if shadows register as movement. If the camera moves or someone was in the calibration shot, leave the frame and choose **Reset view**.
+5. Keep the controller open and in the foreground. Use **Stop camera** or **Camera on · Stop** below the stage to release it. Switching scenes leaves tracking active. Leaving the page stops it.
+
+## Perform
+
+| Interaction | What to try |
+| --- | --- |
+| Particles | Sweep an arm to throw sparks. Moving across the frame steers bursts in the direction of travel. |
+| Ripple water | Tap a foot or wave to send waves across the water. Hold still to let them settle. |
+| Dancer trails | Turn or step sideways to leave a series of fading, colored silhouettes. |
+| Avoidance | Walk through the moving dots. They flow around the edges of your silhouette. |
+| Hand geometry | Extend both arms sideways. Move your hands apart to enlarge the rings, tilt one higher to rotate them, or lift both to change the twist. Orange squares in the preview show the estimated hand positions. |
+
+Tracking compares the current view with an empty background. It responds to objects, moving shadows and other people too. Multiple silhouettes can drive the effects. Hand geometry uses the upper outer points of the largest connected silhouette, so crossed arms, overlapping performers or a person filling most of the image can give inaccurate results. The tracker cannot distinguish fingers or identify individuals.
+
+## What leaves the controller
+
+The browser samples video locally without requesting audio. It sends an 80 × 45 binary silhouette and movement mask plus a frame number, body center and two estimated hand positions to the room. Other connected controllers and outputs can see the derived silhouette. Raw images and camera streams stay on the capturing device. Only the interaction mode, sensitivity and mirror setting are saved under `p.interaction`, shared across interactive layers. Reloading requires another explicit start.
+
+Each live sample contains 458 unsigned 16-bit integers. The eight header values are version 1, sequence number, center X/Y, left X/Y and right X/Y in grid coordinates. The remaining words each hold eight row-major cells from the least significant bits upward. Bit 0 marks foreground and bit 1 marks movement within it. A stopped or calibrating camera sends an empty array. Outputs clear stale samples after 600 ms.
+
+## Synthetic checks
+
+Run `node tests/interaction.cjs` for tracking and camera lifecycle tests. With Playwright and Chromium available, run `node tests/interaction.cjs --render` to also verify how each mode draws and clears. Both commands use synthetic frames and require no webcam.
+
+## Spray can
+
+Select the wall output in the controller and start Cast live or open the HDMI output. Turn the alignment grid off. In **Perform / Spray can**, choose **Open spray can** and check the output number.
+
+- Drag across the dark pad to paint. Choose a color and adjust the brush radius.
+- For motion aiming, open the controller over HTTPS. Hold your phone upright with the rear camera facing the center of the wall. Tap **Enable motion** and allow sensor access. Keep still until the small aiming dot appears.
+- From where you plan to paint, tap **Fit wall**. Point the back of your phone at each large ring and hold steady briefly before tapping **Set center**, **Set right**, then **Set top**. Keep your hand in the same place and turn your wrist.
+- Press **Hold to spray** while turning or tilting the phone. Release to stop. If the dot drifts, point at the center and tap **Recenter**. This keeps the fitted scale. Repeat **Fit wall** after moving closer or farther away or reopening the spray can.
+- Aim follows phone rotation. Moving the phone sideways without turning it has no effect. No camera access is needed.
+
+Paint covers the full output, including gaps between mapped surfaces. It stays across scene changes and receiver reconnects. Blackout and the grid temporarily hide it. **Clear paint** wipes the selected output for everyone. Each output holds up to 6,000 segments in memory. Restarting Promin clears all paint. Paint is excluded from saved projects and video exports.

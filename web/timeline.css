@@ -1,0 +1,116 @@
+#panel:has(.timeline) {
+  width: min(980px, 96vw);
+  padding: clamp(12px, 2vw, 24px);
+}
+.timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.timeline .row {
+  flex-wrap: wrap;
+  align-items: end;
+}
+.timeline label {
+  flex: 1 1 130px;
+  min-width: 0;
+  margin: 0;
+}
+.timeline label:has([type=datetime-local]) {
+  flex: 2 1 215px;
+}
+.timeline .row > input {
+  flex: 1 1 125px;
+}
+.timeline p {
+  margin: 0;
+}
+.timeline button:focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 2px;
+}
+.timeline .tl-palette {
+  flex-wrap: nowrap;
+  overflow: auto;
+  padding: 3px;
+}
+.tl-palette button {
+  flex: none;
+  cursor: grab;
+}
+.tl-scroll {
+  max-height: 250px;
+  overflow: auto;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overscroll-behavior: contain;
+  font-variant-numeric: tabular-nums;
+}
+.tl-track {
+  position: relative;
+  isolation: isolate;
+}
+.tl-track time {
+  position: absolute;
+  height: 100%;
+  color: var(--soft);
+  border-left: 1px solid var(--line);
+  font-size: 12px;
+  padding: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.timeline .tl-cue {
+  position: absolute;
+  width: 148px;
+  border-left: 3px solid var(--accent);
+  text-align: left;
+  padding: 7px 9px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.timeline .tl-event {
+  border-left-color: #ffd58a;
+}
+.timeline .tl-cue:active {
+  cursor: grabbing;
+  z-index: 1;
+  box-shadow: 0 6px 14px #0006;
+}
+.tl-cue b, .tl-cue small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-cue small {
+  color: inherit;
+  font-size: 12px;
+  font-weight: 400;
+}
+.timeline .tl-warning {
+  color: #ffd58a;
+}
+.tl-preview {
+  display: grid;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.tl-preview canvas {
+  width: 100%;
+  max-height: 48dvh;
+  object-fit: contain;
+  background: black;
+}
+.timeline:has(.tl-preview) > :not(.tl-preview) {
+  display: none;
+}
+@media (max-width: 620px) {
+  .timeline .row:not(.tl-palette) > button {
+    flex: auto;
+  }
+  .timeline .row > input {
+    flex-basis: 100%;
+  }
+}

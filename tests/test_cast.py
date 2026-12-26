@@ -44,6 +44,23 @@ class LiveReceiver(TestCase):
         self.assertFalse(out.active)
 
     @patch("deploy.cast.DashCastController")
+    def test_recover_only_our_live_session(self, controller):
+        device = Mock(app_id=DEFAULT)
+        out = Output(device, "http://host/m/key/", 1)
+        room = {"recoverCast": True}
+        out.command("live", room, "current")
+        device.app_id = APP_DASHCAST
+        out.tick(room)
+        out.recover({}, "current")
+        out.recover(room, "expired")
+        self.assertEqual(controller.return_value.load_url.call_count, 1)
+        out.recover(room, "current")
+        self.assertEqual(controller.return_value.load_url.call_count, 2)
+        device.app_id = "external"
+        out.recover(room, "current")
+        self.assertEqual(controller.return_value.load_url.call_count, 2)
+
+    @patch("deploy.cast.DashCastController")
     def test_yield_when_another_app_takes_over(self, _):
         device = Mock(app_id=DEFAULT)
         out = Output(device, "http://host/m/key/", 1)

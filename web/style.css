@@ -651,3 +651,49 @@ input[type='checkbox'] {
   border-radius: 4px;
   margin: 0 0 3px;
 }
+.library button, .sourcePicker {
+  width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.library canvas, .library video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+  object-fit: contain;
+  background: #04060c;
+  border-radius: 4px;
+}
+.library summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--soft);
+}
+.library details button {
+  margin-bottom: 8px;
+}
+.toolGroup {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.toolGroup > summary {
+  padding: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toolGroup[open] > summary { color: var(--accent); }
+.toolGroup > div { padding: 0 10px 10px; min-width: 0; }
+.toolGroup > div > h3:first-child { display:none; }
+
+.output .paint { width:100vw; height:100dvh; object-fit:contain }
+.output.hidePaint .paint { display:none !important }
+.sprayPad { position:relative; background:#090b10; overflow:hidden; cursor:crosshair }
+.sprayPad canvas { display:block; width:100%; height:auto }
+.sprayPad, .sprayTrigger { touch-action:none; user-select:none; -webkit-touch-callout:none }
+.sprayPad span { position:absolute; top:50%; left:50%; width:14px; height:14px; border:2px solid white; box-shadow:0 0 0 1px black; border-radius:50%; transform:translate(-50%,-50%); pointer-events:none }
+#content .sprayColor { flex:1; min-width:26px; padding:0; height:36px; margin:8px 2px }
+.sprayColor.selected { outline:2px solid white; outline-offset:2px }
+.sprayTrigger { width:100%; height:clamp(72px,16dvh,160px); margin-top:12px; font-size:20px; font-weight:bold; color:#090b10 }
+.sprayTrigger.pressed { box-shadow:inset 0 5px 22px #0007 }
+.output.hidePaint .paintSight { display:none !important }

@@ -2,6 +2,23 @@
 
 Use a dedicated unprivileged service account. No existing display, kiosk or audio service needs to be stopped. The target needs FFmpeg with libx264, systemd, Python 3 with venv support and a compatible Rust binary. This deployment uses the board as a headless server. Direct HDMI on a headless Linux image needs a separate working graphics session and browser.
 
+## Optional USB microphone
+
+After installing Promin, make sure the kernel supports USB audio and install
+the following service override from the repository root.
+
+```sh
+sudo apt-get install alsa-utils
+sudo install -D -m 644 deploy/usb-mic.conf /etc/systemd/system/promin.service.d/usb-mic.conf
+sudo systemctl daemon-reload
+sudo systemctl restart promin
+```
+
+The override grants the service supplementary audio group access and sets
+`PROMIN_USB_MIC=1`. Promin checks for USB capture endpoints every second
+while idle. It skips the onboard jack and playback-only cards. No fixed
+card number is required. See [audio controls](audio.md) for status and gain.
+
 ## Install
 
 Build with `cargo build --release --locked` on the board or cross-build from a workstation with cargo-zigbuild, Zig and the Rust ARM64 target.

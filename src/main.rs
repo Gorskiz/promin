@@ -1,5 +1,10 @@
+mod control;
+mod health;
 mod live;
 mod network;
+mod studio_feed;
+mod timeline;
+mod usb_audio;
 use axum::{
     Json, Router,
     body::Body,
@@ -29,7 +34,10 @@ struct Show {
     qr: Mutex<String>,
     media: String,
     meter: Mutex<live::Meter>,
+    usb: Mutex<usb_audio::Input>,
+    link_clock: Mutex<live::Meter>,
     encoder: Mutex<()>,
+    feed: studio_feed::Frames,
 }
 fn bad(e: impl ToString) -> Error {
     (StatusCode::BAD_REQUEST, e.to_string())
@@ -130,7 +138,13 @@ fn started_at(p: &V, fallback: u64) -> u64 {
 async fn read(State(s): State<Shared>) -> Json<V> {
     let mut p = s.doc.lock().await;
     let t = now();
-    if let Some(scenes) = p["scenes"].as_array() {
+    if p["timeline"]["armed"] == true {
+        if let Some(next) = timeline::advance(&p, t)
+            && let Err(e) = save(&s, &mut p, next)
+        {
+            eprintln!("Timeline failed {e:?}")
+        }
+    } else if let Some(scenes) = p["scenes"].as_array() {
         let due = scenes
             .iter()
             .position(|c| c["at"].as_u64().is_some_and(|x| x <= t));
@@ -151,10 +165,18 @@ async fn read(State(s): State<Shared>) -> Json<V> {
         }
     }
     let mut status = read_json(&s.dir, "cast.json");
-    s.live.lock().await.status(&mut status);
-    let meter = s.meter.lock().await.at(t);
+    let motion = {
+        let mut live = s.live.lock().await;
+        if p["recoverCast"] == true {
+            live.recover(&status, &s.dir, t);
+        }
+        live.status(&mut status);
+        live.motion(t).1.to_vec()
+    };
+    let (meter, linked) = live::signals(&s, t).await;
+    let usb = s.usb.lock().await.status();
     Json(
-        json!({"project":*p,"now":t,"media":s.media,"cast":status,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
+        json!({"project":*p,"now":t,"media":s.media,"cast":status,"usbMic":usb,"bands":meter.bands(),"motion":motion,"linked":linked,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
     )
 }
 async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
@@ -291,6 +313,49 @@ async fn osc(s: Shared, sock: tokio::net::UdpSocket) {
         let _ = save(&s, &mut p, next);
     }
 }
+fn modules(receiver: bool) -> Router<Shared> {
+    let mut router = Router::new();
+    macro_rules! scripts {
+        ($($file:literal),*)=>{$(
+            router=router.route(concat!("/",$file,".js"),get(||async { ([(header::CONTENT_TYPE,"text/javascript")],include_str!(concat!("../web/",$file,".js"))) }));
+        )*};
+    }
+    scripts!("spray", "fx", "geometry", "interaction");
+    if receiver {
+        scripts!("beat");
+    } else {
+        scripts!(
+            "audio-tools",
+            "fx-tools",
+            "map-tools",
+            "decks",
+            "timeline",
+            "control",
+            "health",
+            "camera"
+        );
+        router = router
+            .route(
+                "/decks.css",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/css")],
+                        include_str!("../web/decks.css"),
+                    )
+                }),
+            )
+            .route(
+                "/timeline.css",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/css")],
+                        include_str!("../web/timeline.css"),
+                    )
+                }),
+            );
+    }
+    router
+}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ip: Ipv4Addr = std::env::args()
@@ -343,12 +408,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         qr: Mutex::new(qr),
         media: media.clone(),
         meter: Mutex::new(live::Meter::default()),
+        usb: Mutex::new(usb_audio::Input::default()),
+        link_clock: Mutex::new(live::Meter::default()),
         encoder: Mutex::new(()),
+        feed: Default::default(),
     });
     if let Ok(addr) = std::env::var("PROMIN_OSC") {
         tokio::spawn(osc(s.clone(), tokio::net::UdpSocket::bind(addr).await?));
     }
+    tokio::spawn(control::start(s.clone()));
+    if std::env::var("PROMIN_USB_MIC").as_deref() == Ok("1") {
+        tokio::spawn(usb_audio::watch(s.clone()));
+    }
     let web = Router::new()
+        .merge(health::routes())
+        .merge(studio_feed::routes())
+        .merge(modules(false))
         .route("/network", get(network::status).post(network::wifi))
         .route(
             "/wifi.js",
@@ -363,6 +438,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/upload/{ext}", post(upload))
         .route("/cast", post(command))
         .route("/preview", post(live::preview))
+        .route("/spray", post(live::spray))
+        .route("/monitor", get(live::monitor))
         .route(
             "/pair.svg",
             get(|State(s): State<Shared>| async move {
@@ -372,6 +449,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         (header::CACHE_CONTROL, "no-store"),
                     ],
                     s.qr.lock().await.clone(),
+                )
+            }),
+        )
+        .route(
+            "/nye.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/nye.js"),
+                )
+            }),
+        )
+        .route(
+            "/countdown.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/countdown.js"),
                 )
             }),
         )
@@ -413,9 +508,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_state(s.clone());
     let app = Router::new()
+        .nest("/live", modules(true))
         .route(
             "/live/{key}/",
             get(|| async { Html(include_str!("../web/live.html")) }),
+        )
+        .route(
+            "/live/nye.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/nye.js"),
+                )
+            }),
+        )
+        .route(
+            "/live/countdown.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/countdown.js"),
+                )
+            }),
         )
         .route(
             "/live/engine.js",
@@ -439,6 +553,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/live/{key}/frames/{file}", get(live::frames))
         .route("/live/{key}/report", post(live::report))
         .with_state(s.clone())
+        .route(
+            "/santa.png",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    &include_bytes!("../web/santa.png")[..],
+                )
+            }),
+        )
         .route("/health", get(|| async { "Promin" }))
         .route(
             &format!("{prefix}/"),

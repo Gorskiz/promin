@@ -140,7 +140,8 @@ const send = (endpoint, data) =>
     await click('grid')
     await receiver.waitForFunction(() => window.patterns > 3)
     await click('create')
-    await page.getByLabel('Source').selectOption('Solid')
+    await page.getByText(/Browse library/).click()
+    await page.locator('.library button').getByText('Solid', { exact: true }).click()
     await page.getByLabel('Ink').fill('#406080')
     await click('perform')
     const expectColor = (tab, rgb) =>

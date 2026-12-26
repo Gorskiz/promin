@@ -42,6 +42,40 @@ const url = process.env.PROMIN_TEST_URL
       assert(Math.abs(got - bpm) <= 2, JSON.stringify(beats))
       assert.equal(expired, 0)
     }
+    const loops = await page.evaluate(async () => {
+      const { nyeNames } = await import('./nye.js')
+      const { defaults, renderer, festive } = await import('./engine.js')
+      const canvas = document.createElement('canvas')
+      const draw = renderer(canvas, () => '/santa.png?import')
+      canvas.width = 320
+      canvas.height = 180
+      const room = defaults()
+      const layer = room.scenes[0].layers.first
+      function frame(offset, level = 0) {
+        draw(room, room.start + offset, 0, level)
+        return canvas.toDataURL()
+      }
+      const results = []
+      for (const source of [...festive, ...nyeNames, '123.png']) {
+        layer.source = source
+        layer.react = true
+        const cold = frame(0)
+        if (source === 'Santa Shuffle' || source === '123.png') {
+          for (let i = 0; i < 60 && frame(0) === cold; i++)
+            await new Promise(requestAnimationFrame)
+          if (frame(0) === cold) throw Error('Missing Santa texture ' + source)
+        }
+        const quiet = frame(0)
+        const wraps = quiet === frame(8000)
+        const moves = source === '123.png' || quiet !== frame(350)
+        const reacts = quiet !== frame(0, 1)
+        layer.react = false
+        results.push({ source, wraps, moves, reacts, fixed: frame(0, 1) === quiet })
+      }
+      return results
+    })
+    for (const result of loops)
+      assert(result.wraps && result.moves && result.reacts && result.fixed, JSON.stringify(result))
     const before = (await state()).project
     const arrow = page.locator('.steps button').last()
     for (const btn of [arrow, page.locator('.corners button').first()]) {
@@ -83,6 +117,9 @@ const url = process.env.PROMIN_TEST_URL
         beats: 16,
         cast: '456.mp4',
       },
+      { file: '111.mp4', name: 'Bayou \u00b7 Moon Dust', group: 'Other' },
+      { file: '112.mp4', name: 'Bayou \u00b7 Heat Wave', group: 'Other' },
+      { file: '113.mp4', name: 'Bayou \u00b7 Tidal', group: 'Other' },
       { file: '789.mp4', name: 'Glass', group: 'Other' },
     ]
     assert(
@@ -97,6 +134,12 @@ const url = process.env.PROMIN_TEST_URL
     await page.reload()
     await page.locator('#create').click()
     await page.getByText(/Browse library/).click()
+    await page.getByLabel('Collection').selectOption('Christmas')
+    assert.equal(await page.locator('.library canvas').count(), 3)
+    await page.getByLabel('Collection').selectOption('Other')
+    assert.equal(await page.locator('.library button:visible').count(), 2)
+    await page.locator('.library summary').click()
+    assert.equal(await page.locator('.library button:visible').count(), 4)
     await page.getByLabel('Collection').selectOption('Studio')
     await page.getByLabel('Search media').fill('orbit')
     assert.equal(await page.locator('.library button').count(), 1)
@@ -113,7 +156,8 @@ const url = process.env.PROMIN_TEST_URL
       gl.readPixels(640, 360, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, data)
       return data[0] > 100 && data[1] < 20 && data[2] < 20
     })
-    await page.locator('#inspector select').first().selectOption('Pulse')
+    await page.getByText(/Browse library/).click()
+    await page.locator('.library button').getByText('Pulse', { exact: true }).click()
     await saved()
     assert.equal((await state()).project.scenes[0].layers.first.cast, undefined)
     await page.evaluate(() => {
@@ -155,6 +199,19 @@ const url = process.env.PROMIN_TEST_URL
     assert(await page.evaluate(() => window.stopped))
     await page.waitForTimeout(900)
     assert.equal((await state()).tempo, 0)
+    await page.locator('#perform').click()
+    await page.getByText(/Arm New Year/).click()
+    await saved()
+    const armed = (await state()).project
+    assert(armed.newYearAt > Date.now())
+    assert.equal(new Date(armed.newYearAt).toISOString().slice(4), '-01-01T04:00:00.000Z')
+    await page.getByText('Preview countdown on this device').click()
+    await page.locator('dialog canvas').waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal((await state()).project.newYearAt, armed.newYearAt)
+    await page.getByText('Disarm and return to scenes').click()
+    await saved()
+    assert.equal((await state()).project.newYearAt, undefined)
     assert.deepEqual(errors, [])
     console.log('Mobile nudges, library, synthetic beat detection, tempo and mic expiry passed')
   } finally {
