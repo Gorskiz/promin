@@ -3,6 +3,7 @@ import { mapTools as advancedMapping } from './map-tools.js'
 import { mappedWarp } from './geometry.js'
 import { paintLayer, sprayTools } from './spray.js'
 import { cameraTools, partyTools, readMotion, stopPhoneCamera } from './camera.js'
+import { drawInteraction, partyModes, cols, rows } from './interaction.js'
 import { deckTools, deckFrame, stopAutoVJ } from './decks.js'
 import { fxTools } from './fx-tools.js'
 import { timelineTools } from './timeline.js'
@@ -594,10 +595,14 @@ function dateField(label, obj, key) {
       if (key === 'until') invalidate()
     })
 }
-function assignSource(b, file) {
+function assignSource(b, file, cameraMode) {
   const asset = p.assets.find((a) => a.file === file)
-  b.react = (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
+  b.react = !!cameraMode || (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
   b.source = file
+  if (cameraMode) {
+    b.cameraMode = cameraMode
+    openGroups.add('promin.create.Interactive camera')
+  } else delete b.cameraMode
   delete b.cast
   delete b.contour
   if (asset?.contour) b.contour = {...asset.contour, source: file}
@@ -615,6 +620,18 @@ function assignSource(b, file) {
   }
   invalidate()
 }
+// Library thumbnails can preview the filters without opening a camera.
+function cameraSample(t) {
+  const packet = new Array(8 + cols * rows / 8).fill(0)
+  packet[0] = 1
+  packet[1] = Math.floor(t * 10) & 65535
+  for (let y = 4; y < rows - 4; ++y) {
+    const x = Math.round(cols / 2 + 14 * Math.sin(3 * t + y * .08))
+    for (let i = y * cols + x - 8; i < y * cols + x + 8; ++i)
+      packet[8 + (i >> 3)] |= 3 << (2 * (i % 8))
+  }
+  return packet
+}
 function browse() {
   dialog('Choose a source')
   const sources = effects.map((file) => ({
@@ -629,9 +646,10 @@ function browse() {
   group.setAttribute('aria-label', 'Collection')
   group.add(new Option('All collections', ''))
   const collection = (a) => a.group || 'Imports'
-  const groups = [...new Set(sources.map(collection))]
+  const groups = [...new Set([...sources.map(collection), 'Imports'])]
   // Keep wall-ready loops together before the source footage and utility tools.
   const featured = ['TouchDesigner', 'Polar Voltage', 'New Year', 'New Year Cast', 'Christmas']
+  if (usbCamera) featured.unshift('Imports')
   const rank = name => featured.includes(name) ? featured.indexOf(name) : featured.length
   groups.sort((a, b) => rank(a) - rank(b))
   for (const name of groups) group.add(new Option(name, name))
@@ -657,8 +675,15 @@ function browse() {
       const c = canvas.getContext('2d')
       c.save()
       c.scale(canvas.width / W, canvas.height / H)
-      pattern(c, { source: canvas.dataset.source, color: layer().color, until: 83000 },
-        t, (t * 2) % 1, 0, 'Grid', true)
+      if (canvas.dataset.cameraMode) {
+        const live = motion ?? clock.motion
+        const sample = live?.length ? live : cameraSample(t)
+        drawInteraction(c, p, t * 1000, {motion: sample, bands: clock.bands},
+          live?.length ? level : .5 + .5 * Math.sin(t * 6), true, canvas.dataset.cameraMode)
+      } else {
+        pattern(c, { source: canvas.dataset.source, color: layer().color, until: 83000 },
+          t, (t * 2) % 1, 0, 'Grid', true)
+      }
       c.restore()
     }
     setTimeout(animate, 100)
@@ -667,18 +692,19 @@ function browse() {
     observer.disconnect()
     results.replaceChildren()
   }, { once: true })
-  function card(grid, a) {
+  function card(grid, a, cameraMode) {
     const item = button(grid, '', () => {
       if (!effects.includes(a.file) && !p.assets.some((asset) => asset.file === a.file))
         return say('Media has changed. Reopen the library.')
       panel.close()
-      change(() => assignSource(layer(), a.file))
-    }, layer().source === a.file)
+      change(() => assignSource(layer(), a.file, cameraMode))
+    }, layer().source === a.file && (a.file !== 'Interactive' || layer().cameraMode === cameraMode))
     if (effects.includes(a.file)) {
       const canvas = el('canvas', item)
       canvas.width = 320
       canvas.height = 180
       canvas.dataset.source = a.file
+      if (cameraMode) canvas.dataset.cameraMode = cameraMode
       observer.observe(canvas)
     } else if (/^\d+\.jpg$/.test(a.poster) || !/\.(mp4|webm)$/i.test(a.file)) {
       const img = el('img', item)
@@ -693,6 +719,7 @@ function browse() {
       observer.observe(video)
     }
     el('span', item, a.name)
+    if (cameraMode) el('small', item, 'Live camera')
   }
   function refresh() {
     observer.disconnect()
@@ -703,10 +730,13 @@ function browse() {
       if (group.value && name !== group.value) continue
       const matches = sources.filter(a => collection(a) === name &&
         (a.name + ' ' + name).toLowerCase().includes(query))
-      if (!matches.length) continue
+      const cameras = name === 'Imports' ? partyModes.filter(mode =>
+        (mode.toLowerCase() + ' live webcam camera party interactive imports').includes(query)) : []
+      if (!matches.length && !cameras.length) continue
       el('h3', results, name)
       const grid = el('div', results)
       grid.className = 'library'
+      for (const mode of cameras) card(grid, {file: 'Interactive', name: mode}, mode)
       // The wall catalog labels variants with a middle dot even without a base clip.
       const title = a => a.name.toLowerCase().replace(/\.(mp4|webm|png|jpe?g|webp)$/, '').trim()
       const families = new Map()
@@ -825,10 +855,12 @@ function createTools(b) {
     el('p', side, 'This box blocks layers below it in every scene. Turn off Blank in Map to show its content.')
     return
   }
-  const current = p.assets.find(a => a.file === b.source)?.name || b.source
+  const current = b.source === 'Interactive' && b.cameraMode
+    ? b.cameraMode : p.assets.find(a => a.file === b.source)?.name || b.source
   button(side, 'Browse library \u00b7 ' + current, browse).className = 'sourcePicker'
   if (b.source === 'Santa Shuffle') el('small', side, 'Dancing Santa by FG-A.com')
   button(side, 'Import media', () => $('upload').click())
+  if (b.source === 'Interactive') toolGroup('Interactive camera', cameraTools)
   if (effects.includes(b.source)) {
     field('Ink', b, 'color', 'color')
     if (b.source === 'Countdown') dateField('Countdown target', b, 'until')
@@ -868,7 +900,7 @@ function createTools(b) {
   }
   if (!b.contour || !scene().wallPulse) toggle(r, 'Audio reactive', b, 'react')
   toolGroup('Audio routing', layerAudioTools)
-  toolGroup('Interactive camera', cameraTools)
+  if (b.source !== 'Interactive') toolGroup('Interactive camera', cameraTools)
   toolGroup('Desktop studio', studioTools)
   micTools()
   button(side, 'Apply across surfaces', () =>
