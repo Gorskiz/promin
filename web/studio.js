@@ -12,6 +12,7 @@ import { healthTools, healthFrame, inspectImport } from './health.js'
 import { nyeNames } from './nye.js'
 import { nextHalifaxMidnight } from './countdown.js'
 import { flowPreview, renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
+import { acidNames, acidModes } from './acid.js'
 import { flowNames } from './flow.js'
 import { microphone } from './beat.js'
 import { setupWifi, secureController } from './wifi.js'
@@ -73,7 +74,7 @@ const scene = () => p.scenes[p.active],
 function tools() {
   return {
     p, side, el, button, row, field, toggle, change, scene, layer, surface, now, say,
-    usbCamera, boardCamera,
+    usbCamera, boardCamera, acidModes,
     dialog, content, panel, request, invalidate, ui, queue, go, stage, media, view, cast,
     stopAutoVJ, getClock: () => ({ ...clock, level, motion: motion ?? clock.motion }),
     previewLive: () => { pendingPreview = true },
@@ -640,7 +641,8 @@ function cameraSample(t) {
 function browse() {
   dialog('Choose a source')
   const sources = effects.map((file) => ({
-    file, name: file, group: flowNames.includes(file) ? 'Imports' : nyeNames.includes(file) ? 'New Year' : festive.includes(file) ? 'Christmas' :
+    file, name: file, group: acidNames.includes(file) ? 'Acid techno' :
+      flowNames.includes(file) ? 'Imports' : nyeNames.includes(file) ? 'New Year' : festive.includes(file) ? 'Christmas' :
       ['Solid', 'Grid', 'Countdown'].includes(file) ? 'Tools' : 'Patterns',
   })).concat(p.assets)
   const search = el('input', content)
@@ -653,7 +655,7 @@ function browse() {
   const collection = (a) => a.group || 'Imports'
   const groups = [...new Set([...sources.map(collection), 'Imports'])]
   // Keep wall-ready loops together before the source footage and utility tools.
-  const featured = ['TouchDesigner', 'Polar Voltage', 'New Year', 'New Year Cast', 'Christmas']
+  const featured = ['Acid techno', 'TouchDesigner', 'Polar Voltage', 'New Year', 'New Year Cast', 'Christmas']
   if (usbCamera) featured.unshift('Imports')
   const rank = name => featured.includes(name) ? featured.indexOf(name) : featured.length
   groups.sort((a, b) => rank(a) - rank(b))
@@ -726,7 +728,7 @@ function browse() {
       observer.observe(video)
     }
     el('span', item, a.name)
-    if (cameraMode) el('small', item, 'Live camera')
+    if (cameraMode) el('small', item, acidModes.includes(cameraMode) ? 'Live camera + audio' : 'Live camera')
     if (flowNames.includes(a.file) || a.tides) el('small', item, 'Audio reactive')
   }
   function refresh() {
@@ -738,7 +740,9 @@ function browse() {
       if (group.value && name !== group.value) continue
       const matches = sources.filter(a => collection(a) === name &&
         (a.name + ' ' + name + (flowNames.includes(a.file) || a.tides ? ' audio reactive bass usb mic party' : '')).toLowerCase().includes(query))
-      const cameras = name === 'Imports' ? partyModes.filter(mode =>
+      const cameras = name === 'Acid techno' ? acidModes.filter(mode =>
+        (mode.toLowerCase() + ' acid techno live webcam camera audio reactive bass usb mic').includes(query))
+        : name === 'Imports' ? partyModes.filter(mode =>
         (mode.toLowerCase() + ' live webcam camera party interactive imports audio reactive').includes(query)) : []
       if (!matches.length && !cameras.length) continue
       el('h3', results, name)
@@ -975,23 +979,30 @@ function studioTools({side}) {
   button(side, 'Open GPU output', () => window.open('?output=' + view + '&gpu=1', '_blank', 'noopener'))
 }
 
+function sceneSet(label, names) {
+  const missing = names.filter(name =>
+    !p.scenes.some(scene => Object.values(scene.layers).some(b =>
+      (b?.source === 'Interactive' ? b.cameraMode : b?.source) === name)))
+  if (missing.length) button(side, 'Add ' + label + ' scenes', () => {
+    if (p.scenes.length + missing.length > 128) return say('Not enough room for ' + label + ' scenes.')
+    change(() => {
+      for (const name of missing) {
+        const source = acidModes.includes(name) ? {source: 'Interactive', cameraMode: name} : {source: name}
+        const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
+          ...source, color: '#ffffff', react: true, span: p.surfaces.length > 1,
+        }]))
+        p.scenes.push({ name, layers })
+      }
+    })
+  })
+}
+
 function performTools() {
   p.intensity ??= 1
   p.saturation ??= 1
   deckTools(tools())
-  const missing = flowNames.filter(name =>
-    !p.scenes.some(scene => Object.values(scene.layers).some(b => b?.source === name)))
-  if (missing.length) button(side, 'Add bass scenes', () => {
-    if (p.scenes.length + missing.length > 128) return say('Not enough room for bass scenes.')
-    change(() => {
-      for (const source of missing) {
-        const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
-          source, color: '#ffffff', react: true, span: p.surfaces.length > 1,
-        }]))
-        p.scenes.push({ name: source, layers })
-      }
-    })
-  })
+  sceneSet('bass', flowNames.filter(name => !acidNames.includes(name)))
+  sceneSet('acid techno', [...acidNames, ...acidModes])
   if (usbCamera) toolGroup('Party camera', partyTools)
   toolGroup('Spray can', sprayTools)
   toolGroup('Effects rack', fxTools)

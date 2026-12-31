@@ -356,7 +356,7 @@ export function cameraTools(api) {
   settings.mirror ??= true
   settings.sensitivity ??= 55
   const b = layer()
-  if (b.cameraMode) field('Interaction', b, 'cameraMode', 'select', modes, false, side)
+  if (b.cameraMode) field('Interaction', b, 'cameraMode', 'select', [...modes, ...api.acidModes], false, side)
   else field('Interaction', settings, 'mode', 'select', modes, false, side)
   if ((b.cameraMode || settings.mode) === 'Hand geometry')
     el('p', side, 'Stretch both arms out. Spread, lift or tilt your hands to reshape the rings.')

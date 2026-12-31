@@ -8,6 +8,20 @@ For just one surface, search **usb mic** under **Create → Browse library → I
 
 The K2B draws these scenes and both party camera modes directly on mapped quads at 512 × 288 internally, scaling to the display. Complex mixes and rack effects use 352 × 198. Extra layers, masks and other effects can lower frame rate. The board requests 30 FPS camera capture and limits automatic exposure time on supported webcams. A little side lighting helps when the shorter exposures make dancers harder to see.
 
+## Acid techno
+
+Open **Create → Browse library → Acid techno** to put one loop on a surface. **Perform → Add acid techno scenes** appends missing looks across the mapped wall without changing the active scene. All ten loop every eight seconds at normal speed. The USB mic drives them automatically when it shows **Listening**. Sustained bass changes the geometry, kicks add short accents and the underlying motion continues in silence.
+
+| Audio only | With Party camera running |
+| --- | --- |
+| Melt club melts a yellow smiley over a checkerboard. | Xerox riot cuts the dancer into offset strips. |
+| 303 steps sweeps a 16-step sequencer. | Body kaleid folds the silhouette into a radial pattern. |
+| Resonance bath swirls pools of pink and lime. | Rave press prints the dancer in expanding halftone dots. |
+| Hazard rotor spins striped amber blades. | Voltage fence bends electric lines around the body. |
+| Warehouse grid sends laser rails through a tunnel. | Afterburn stacks delayed silhouettes into flames. |
+
+For the right column, start the board camera as described below. Library thumbnails use sample movement until tracking starts. Adding scenes leaves camera capture off if it was off.
+
 ## Party camera on the K2B
 
 Open **Perform → Party camera** and choose **Add party scenes**. This appends the missing looks to the running order and leaves the current scene selected. Turn off automatic playback if you want to choose exactly when they appear.
