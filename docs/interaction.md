@@ -4,11 +4,15 @@
 
 Open **Perform → Party camera** and choose **Add party scenes**. This appends the missing looks to the running order and leaves the current scene selected. Turn off automatic playback if you want to choose exactly when they appear.
 
+To use either filter on a single surface, open **Create → Browse library → Imports**. Select **Signal weave** or **Phase echo**. These live camera sources need no file upload. The thumbnails use sample movement when tracking is off. Selecting a filter opens **Interactive camera** without starting capture.
+
 1. Fix the C920 in place facing the dancers. Keep the projection out of the shot and put a little steady light on the dancers.
 2. Select **Start board camera**. Leave the shot empty until the status says tracking is ready. Use **Reset view** after moving the camera or changing the lights.
-3. Tap **Signal weave** in the running order for a field of lines that rises around bodies. Try **Phase echo** for three delayed, colour-separated silhouettes. The bass changes the depth or separation and high frequencies change line weight. Both respond to movement in silence.
+3. In **Scene pads**, tap **Signal weave** for a field of lines that rises around bodies. Try **Phase echo** for three delayed, colour-separated silhouettes. In Cue mode, tap **Take** to go live. The bass changes the depth or separation and high frequencies change line weight. Both respond to movement in silence.
 4. Check **USB mic** in Perform. When it shows **Listening**, the board supplies audio to reactive layers. **Disable USB mic** releases it independently of the webcam. To adjust the mask, open **Create → Interactive camera** on a party scene and change sensitivity or mirroring.
 5. Return to another scene and press **Stop board camera**. Tracking continues when you close the controller or switch scenes. A service restart turns the camera off. If the camera is unplugged while enabled, capture retries and learns the background again on reconnect.
+
+In a dim room, enable **Low light** in **Party camera** or **Interactive camera**. The board accepts weaker changes when neighbouring cells agree. Lower **Sensitivity** if moving shadows show up. If clothes blend into the background, add a steady side light and reset the view with the floor empty.
 
 The board converts video to a mirrored 80 × 45 foreground and motion mask locally. It sends only that mask, estimated positions and audio measurements to controllers and outputs. It does not save camera footage or audio. The USB tracker uses overall silhouette bounds for hand estimates. The phone tracker below uses the largest connected silhouette. The board takes priority while active.
 

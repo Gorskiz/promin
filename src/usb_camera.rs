@@ -157,6 +157,8 @@ impl Tracker {
             .unwrap_or(55.)
             .clamp(0., 100.);
         let threshold = (52. - 0.44 * sensitivity) as i16;
+        let low_light = settings["lowLight"] == true;
+        let faint = (threshold / 2).max(6);
         let learning = self.warmup > 0;
         self.warmup = self.warmup.saturating_sub(1);
         // Compensate for auto-exposure and broad changes in party lighting.
@@ -169,16 +171,34 @@ impl Tracker {
         } else {
             *shifts.select_nth_unstable(49).1
         };
+        // Test the signed residual before adapting the background. In dim
+        // rooms accept weaker contrast only where adjacent cells agree in
+        // polarity. This avoids amplifying isolated high-gain sensor noise.
+        let residual: [i16; N] =
+            std::array::from_fn(|i| pixels[i] as i16 - shift - self.background[i] as i16);
         let mut mask = [0u16; N];
         for (i, &pixel) in pixels.iter().enumerate() {
             let value = pixel as i16 - shift;
-            let diff = value - self.background[i] as i16;
-            if learning || diff.abs() < threshold {
+            let diff = residual[i];
+            let supported = low_light
+                && !learning
+                && diff.abs() >= faint
+                && [i.wrapping_sub(W), i + W, i.wrapping_sub(1), i + 1]
+                    .into_iter()
+                    .filter(|&j| {
+                        j < N
+                            && (i.abs_diff(j) == W || i / W == j / W)
+                            && residual[j] * diff.signum() >= faint
+                    })
+                    .count()
+                    >= 3;
+            if learning || (diff.abs() < threshold && !supported) {
                 self.background[i] +=
                     (value as f32 - self.background[i]) * if learning { 0.3 } else { 0.02 };
             } else {
                 let j = if mirror { i + W - 1 - 2 * (i % W) } else { i };
-                mask[j] = if (value - self.previous[i]).abs() > threshold / 2 {
+                let movement = if supported { faint } else { threshold };
+                mask[j] = if (value - self.previous[i]).abs() > movement / 2 {
                     3
                 } else {
                     1
@@ -230,6 +250,42 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dim_tracking_requires_local_contrast_not_noise_or_an_exposure_step() {
+        let mut tracker = Tracker::new();
+        let settings = json!({"sensitivity":72,"mirror":false,"lowLight":true});
+        for _ in 0..30 {
+            tracker.sample(&[25; N], &settings);
+        }
+        let mut image = [40u8; N];
+        for (i, v) in image.iter_mut().enumerate() {
+            *v = if (i / W + i % W) % 2 == 0 { 52 } else { 28 };
+        }
+        // Give the median a neutral reference across the frame.
+        for i in 0..99 {
+            image[i * N / 99] = 40;
+        }
+        assert!(
+            tracker.sample(&image, &settings)[8..]
+                .iter()
+                .all(|&v| v == 0)
+        );
+        image.fill(40);
+        for y in 12..30 {
+            image[y * W + 10..y * W + 22].fill(53);
+            image[y * W + 50..y * W + 62].fill(27);
+        }
+        let normal = json!({"sensitivity":72,"mirror":false});
+        assert!(tracker.sample(&image, &normal)[8..].iter().all(|&v| v == 0));
+        let mask = tracker.sample(&image, &settings);
+        assert_eq!(mask[8 + 20 * 10 + 2] & 3, 1);
+        assert_eq!(mask[8 + 20 * 10 + 7] & 3, 1);
+        assert!(
+            tracker.sample(&[40; N], &settings)[8..]
+                .iter()
+                .all(|&v| v == 0)
+        );
+    }
     #[test]
     fn mask_tracks_motion_and_rejects_global_exposure() {
         let mut tracker = Tracker::new();

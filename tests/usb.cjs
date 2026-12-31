@@ -36,6 +36,7 @@ async function test() {
       if (route.request().method() !== 'GET') return route.continue()
       const response = await route.fetch()
       const json = await response.json()
+      json.usbCamera = 'off'
       json.usbMic = json.project.audio?.usbMic === false ? {state:'off'} :
         attached ? {state:'listening',device:'MockMic'} : {state:'waiting'}
       await route.fulfill({response, json})
@@ -67,6 +68,28 @@ async function test() {
     assert.equal(await page.locator('#bass').count(),0)
     await page.locator('#create').click()
     await label('Waiting for device')
+    const saved = () => page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved')
+    for (const mode of ['Signal weave', 'Phase echo']) {
+      await page.locator('.sourcePicker').click()
+      await page.getByLabel('Collection').selectOption('Imports')
+      assert.equal(await page.locator('.library canvas[data-camera-mode]').count(), 2)
+      await page.getByLabel('Search media').fill(mode)
+      await page.locator('.library button').click()
+      await saved()
+      const layer = (await state()).scenes[0].layers.first
+      assert.equal(layer.source, 'Interactive')
+      assert.equal(layer.cameraMode, mode)
+      assert.equal(layer.react, true)
+      assert.ok((await page.locator('.sourcePicker').textContent()).includes(mode))
+      await page.getByText('Start board camera', {exact:true}).waitFor()
+    }
+    await click('Low light')
+    await saved()
+    assert.equal((await state()).interaction.lowLight,true)
+    await page.locator('.sourcePicker').click()
+    await page.locator('.library button').getByText('Pulse', {exact:true}).click()
+    await saved()
+    assert.equal((await state()).scenes[0].layers.first.cameraMode, undefined)
     assert.equal(await page.evaluate(() => window.requests),0)
     assert.deepEqual(errors,[])
     console.log('USB controls, saved preference, live meter, disconnect and phone isolation passed')

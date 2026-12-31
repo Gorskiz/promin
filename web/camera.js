@@ -261,7 +261,7 @@ export function stopPhoneCamera() {
   if (session) stop(session)
 }
 
-export function boardControls({ usbCamera, boardCamera, button, row, side, el }) {
+export function boardControls({ usbCamera, boardCamera, button, row, side, el, p, change }) {
   if (!usbCamera) return
   const active = usbCamera !== 'off'
   const status = {
@@ -276,6 +276,12 @@ export function boardControls({ usbCamera, boardCamera, button, row, side, el })
   const r = row(side)
   button(r, active ? 'Stop board camera' : 'Start board camera', () => boardCamera(!active), active)
   if (active) button(r, 'Reset view', () => boardCamera(true))
+  button(r, 'Low light', () => change(() => {
+    p.interaction ??= {}
+    p.interaction.lowLight = !p.interaction.lowLight
+  }), !!p.interaction?.lowLight)
+  if (p.interaction?.lowLight)
+    el('small', side, 'Low light picks up fainter silhouettes. Turn it off if shadows move the picture.')
   el('small', side, 'The board keeps tracking after you close this page. Only silhouettes and movement are shared.')
 }
 
@@ -298,7 +304,7 @@ export function partyTools(api) {
       })
     })
   }
-  el('small', side, 'Choose a scene in Running order to put it on the wall. Adjust tracking in Create → Interactive camera.')
+  el('small', side, 'Choose a scene in Scene pads. In Cue mode, tap Take to put it on the wall. Adjust tracking in Create → Interactive camera.')
 }
 
 export function cameraTools(api) {
