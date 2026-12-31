@@ -3,7 +3,7 @@ import { CELEBRATION_MS, newYearProject, drawMidnight } from './countdown.js'
 import { reactiveLayer, WallPulse } from './beat.js'
 import { drawMarkers, mapPoint } from './geometry.js'
 import { drawInteraction } from './interaction.js'
-import { flowNames, flowKey, flowAudio, flowScore, flowShader, silhouettes } from './flow.js'
+import { flowNames, flowKey, flowAudio, flowScore, flowShader, gridTable, silhouettes } from './flow.js'
 import { createRack, rackSteps, sceneMixer } from './fx.js'
 
 export const W = 1280,
@@ -574,13 +574,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const programId = program(gl, prefix + vertex, prefix + fragment(name), ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
     for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
-                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing'])
+                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing','drift'])
       locations[name] = gl.getUniformLocation(programId, name)
     return locations
   }
   const normal = compileMesh('')
   const flows = new Map(), listen = flowAudio()
-  let audio, uploadMask, displayAspect, opaqueMesh
+  let audio, uploadMask, uploadGrid, displayAspect, opaqueMesh
   let linkedMesh, detailEnabled = false
   try {
     linkedMesh = compileMesh('#define WALL_PULSE 1\n#define DETAILS 1\n')
@@ -855,16 +855,24 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       })
       if (!response.ok || Number(response.headers.get('Content-Length')) !== movieBytes)
         throw Error('No matching HDMI sidecar')
-      // Stream directly into the final buffer. Avoid a second ~80 MiB copy
-      // per clip while the first scene loads.
+      // Give each frame its own backing store so it can be released as
+      // soon as that frame becomes a resident compressed GPU texture.
       const reader = response.body.getReader()
-      const data = new Uint8Array(movieBytes)
+      const data = []
       let count = 0
       while (true) {
         const { value, done } = await reader.read()
         if (done) break
-        data.set(value, count)
-        count += value.length
+        for (let offset = 0; offset < value.length;) {
+          const index = Math.floor(count / frameBytes)
+          const start = count % frameBytes
+          const n = Math.min(frameBytes - start, value.length - offset)
+          if (index >= 360) throw Error('Oversized HDMI sidecar')
+          if (!start) data.push({ pixels: new Uint8Array(frameBytes) })
+          data[index].pixels.set(value.subarray(offset, offset+n), start)
+          count += n
+          offset += n
+        }
       }
       if (count !== movieBytes) throw Error('Incomplete HDMI sidecar')
       movie.frames = data
@@ -888,8 +896,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     for (const [file, movie] of movies) {
       if (wanted.has(file)) continue
       movie.controller.abort()
-      if (movie.texture) gl.deleteTexture(movie.texture)
-      movie.frames?.buffer.transfer?.(0)
+      for (const frame of movie.frames || []) {
+        if (frame.texture) gl.deleteTexture(frame.texture)
+        frame.pixels?.buffer.transfer?.(0)
+      }
       movies.delete(file)
     }
     for (const file of wanted) {
@@ -1385,7 +1395,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         const opaque = simpleHDMI && !key && ungraded && plainQuad(s) && opaquePanel(b)
         const variant = ungraded ? key + ':neutral' : key
         if (key && !flows.has(variant)) {
-          const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '')
+          const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '') +
+            (hdmi && key === 'Warehouse grid' ? '#define GRID_TABLE 1\n' : '')
           flows.set(variant, compileMesh(flags, key))
         }
         if (opaque) opaqueMesh ??= compileMesh('#define OPAQUE_PANEL 1\n')
@@ -1415,7 +1426,12 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             uploadMask ??= silhouettes(gl, texture())
             uploadMask(time, clock.motion)
           }
-          gl.uniform4fv(uniforms.score, flowScore(t, b.react ? audio : [0,0,0], key))
+          const score = flowScore(t, b.react ? audio : [0,0,0], key)
+          if (uniforms.drift) {
+            uploadGrid ??= gridTable(gl, texture())
+            uploadGrid(uniforms.drift, score)
+          }
+          gl.uniform4fv(uniforms.score, score)
           needsBlend = !ungraded || fade !== undefined
         } else if (
           !isPattern(b.source) &&
@@ -1465,16 +1481,20 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
               (v + 0.5) / el.sheetHeight,
             )
           }
-          el.texture ??= texture()
-          gl.bindTexture(gl.TEXTURE_2D, el.texture)
           if (el === movie) {
-            const index = Math.floor(t * 30) % 360
-            if (el.uploaded !== index) {
+            const frame = el.frames[Math.floor(t * 30) % 360]
+            if (frame.pixels) {
+              frame.texture = texture()
               gl.compressedTexImage2D(gl.TEXTURE_2D, 0, astc.COMPRESSED_RGBA_ASTC_8x8_KHR, W, H, 0,
-                el.frames.subarray(index * frameBytes, (index + 1) * frameBytes))
-              el.uploaded = index
-            }
-          } else if (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0)) {
+                frame.pixels)
+              frame.pixels.buffer.transfer?.(0)
+              frame.pixels = null
+            } else gl.bindTexture(gl.TEXTURE_2D, frame.texture)
+          } else {
+            el.texture ??= texture()
+            gl.bindTexture(gl.TEXTURE_2D, el.texture)
+          }
+          if (el !== movie && (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0))) {
             // JPEG sheets have no alpha. Pack two bytes per pixel on Cast.
             if (el.tile)
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, el)

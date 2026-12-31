@@ -137,6 +137,9 @@ export function flowShader(name) {
   const live = Object.hasOwn(camera, name)
   return `
     uniform vec4 score;
+    #ifdef GRID_TABLE
+    uniform vec2 drift;
+    #endif
     ${live ? `
     uniform vec4 framing;
     vec4 bodyAt(vec2 point) {
@@ -196,6 +199,28 @@ export function flowScore(t, audio, name) {
   if (Object.hasOwn(acid, name) || Object.hasOwn(acidCamera, name))
     return [(t % 8) * Math.PI / 4, ...audio]
   return [t % (20*Math.PI), ...audio]
+}
+
+// Each grid line depends only on depth or lane. Sample both functions at
+// texel centers once for the whole wall, leaving the geometry at full size.
+export function gridTable(gl, texture) {
+  const width = 2048, row = new Uint8Array(width*4)
+  for (let i=0; i<width; i++) {
+    const u = (i+.5)/width
+    const fade = Math.max(0,Math.min(1,(1/(6*u)-.26)/.37))
+    row[4*i+2] = Math.round(255*fade*fade*(3-2*fade))
+    row[4*i+3] = Math.round(255/(1+25*Math.sin(u*21.99)**2))
+  }
+  return (uniform, [t,low,hit]) => {
+    gl.uniform2f(uniform,.28*Math.sin(t),.14*Math.cos(2*t))
+    for (let i=0; i<width; i++) {
+      const z = (i+.5)*6/width
+      row[4*i] = Math.round(255/(1+36*Math.sin(z*(5+low)+4*t+.6*hit)**2))
+      row[4*i+1] = Math.round(255*(.48+.34*Math.cos(2*t+z)))
+    }
+    gl.bindTexture(gl.TEXTURE_2D,texture)
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,1,0,gl.RGBA,gl.UNSIGNED_BYTE,row)
+  }
 }
 
 // One tiny RGB texture carries the current silhouette and two time delays.

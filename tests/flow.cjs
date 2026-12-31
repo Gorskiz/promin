@@ -123,6 +123,25 @@ async function main() {
         }
         n++
       }
+      // Compare the HDMI lookup table against the analytic grid at 720p.
+      const reference = document.createElement('canvas')
+      const analytic = renderer(reference, x=>x)
+      const refGL = reference.getContext('webgl')
+      b.source = 'Warehouse grid'
+      p.start = 0
+      for (const [time,kick] of [[8000,0],[10500,.43],[14900,.09]]) {
+        const clock = {bands:{bass:.88,kick}}
+        const pixels = (render, context) => {
+          render(p,time,0,.88,false,clock)
+          const rgba = new Uint8Array(1280*720*4)
+          context.readPixels(0,0,1280,720,context.RGBA,context.UNSIGNED_BYTE,rgba)
+          return rgba
+        }
+        const a = pixels(draw,gl), b = pixels(analytic,refGL)
+        let delta = 0
+        for (let i=0; i<a.length; i++) delta += Math.abs(a[i]-b[i])
+        if (delta/a.length > 2) throw Error('Grid differed from reference by '+delta/a.length)
+      }
       // Fit the same entire camera mask into two different sized squares.
       // Include an animated canvas overlay to exercise the HDMI panel path.
       const panel = defaults()
@@ -191,11 +210,13 @@ async function main() {
       const savedFetch = window.fetch
       try {
         window.fetch = async () => ({ok:true,headers:{get:()=>82944000},body:{getReader() {
-          let done = false
+          let left = 82944000
+          const chunk = new Uint8Array(300001)
           return {read:async () => {
-            if (done) return {done:true}
-            done = true
-            return {value:new Uint8Array(82944000)}
+            if (!left) return {done:true}
+            const value = chunk.subarray(0,left)
+            left -= value.length
+            return {value}
           }}
         }}})
         show(project,1000)
@@ -214,6 +235,12 @@ async function main() {
       if (uploads !== 1 || gpu.getError()) throw Error('HDMI panels failed to share the movie upload')
       for (let i=0; i<fastPanels.length; i++)
         if (Math.abs(fastPanels[i]-gradedPanels[i]) > 2) throw Error('Opaque panel pixel mismatch at '+i)
+      show(project,4000)
+      show(project,15000)
+      if (uploads !== 2) throw Error('Repeated movie frame was uploaded twice')
+      project.surfaces = [project.surfaces[0]]
+      show(project,16000)
+      if (gpu.getError()) throw Error('Failed to release cached movie textures')
       // Freeze time and compare the fast HDMI fade with its two endpoints.
       Object.assign(b, {source:flowNames[0], react:false})
       p.scenes[1].layers.first = {...b, source:flowNames[1]}

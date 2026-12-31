@@ -58,6 +58,16 @@ export const acid = {
       vec3(1.,.81,.52)*beam(13.*belt)*(.62+hit+air*.45)); `,
 
   'Warehouse grid': `
+    #ifdef GRID_TABLE
+    vec2 q=abs(p+drift)*vec2(.68,1.);
+    float z=1./(.18+max(q.x,q.y));
+    float lane=min(q.x,q.y)*z;
+    vec4 line=texture2D(img,vec2(z/6.,.5));
+    float rails=texture2D(img,vec2(lane,.5)).a;
+    float grid=line.r;
+    float laser=beam(32.*(lane-line.g));
+    float fade=line.b;
+    #else
     vec2 q=p+vec2(.28*sin(t),.14*cos(2.*t));
     float r=max(abs(q.x)*.68,abs(q.y));
     float z=1./(.18+r);
@@ -66,8 +76,10 @@ export const acid = {
     float depth=z*(5.+low)+4.*t+.6*hit;
     float grid=beam(6.*sin(depth));
     float laser=beam(32.*(lane-.48-.34*cos(2.*t+z)));
+    float fade=smoothstep(.08,.45,r);
+    #endif
     vec3 mint=vec3(.08,1.,.61);
-    return smoothstep(.08,.45,r)*(mint*(.55*rails+grid*(.75+hit)+.13*low)
+    return fade*(mint*(.55*rails+grid*(.75+hit)+.13*low)
       +vec3(.96,.04,1.)*laser*(1.+air)+vec3(.92,1.,.76)*rails*grid); `,
 }
 
