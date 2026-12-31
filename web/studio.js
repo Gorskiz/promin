@@ -285,8 +285,9 @@ async function poll() {
 }
 let motion = null, lastMotion = 0, hdmiDraft = null, signalsAt = -Infinity
 await poll()
+const kiosk = !!output && new URLSearchParams(location.search).has('kiosk')
 const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null,
-  !!output && new URLSearchParams(location.search).has('kiosk'))
+  kiosk)
 if (output) {
   document.body.className = 'output'
   const reportSize = () => {
@@ -306,7 +307,10 @@ if (output) {
     const update = JSON.parse(event.data)
     paint.update(update.spray)
     signalsAt = performance.now()
-    if (update.project) hdmiDraft = update.preview ? { ...update.project, rev: p.rev } : null
+    // The monitor sends only active scene data. Keep the saved library for
+    // Tides playback and HDMI texture selection during a mapping preview.
+    if (update.project)
+      hdmiDraft = update.preview ? { ...update.project, rev: p.rev, assets: p.assets } : null
     clock = { tempo: update.tempo, beatAt: update.beatAt, bands: update.bands, motion: update.motion }
     level = update.level
   }
@@ -342,9 +346,16 @@ function preview(time, mic) {
       previewing = false
     })
 }
+let nextProjection = 0
 function frame(time) {
   requestAnimationFrame(frame)
   if (!output && time - last < 30) return
+  // On the Mali kiosk, queueing two full-resolution WebGL frames per
+  // display update can starve the compositor. Keep the 30 Hz phase stable.
+  if (kiosk) {
+    if (time < nextProjection - 4) return
+    nextProjection = Math.max(nextProjection + 1000 / 30, time + 28)
+  }
   last = time
   const mic = audio?.read(now(), p.audio)
   if (mic) {

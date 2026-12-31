@@ -417,7 +417,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   const gl = canvas.getContext('webgl', {
     alpha: false,
     depth: false,
-    desynchronized: receiver || hdmi,
+    desynchronized: receiver,
     preserveDrawingBuffer: !receiver && !hdmi,
     antialias: !receiver && !hdmi,
   })
@@ -823,6 +823,64 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     return clip.last || {}
   }
 
+  // Optional K2B sidecars. Each 12 s loop has 360 independently addressable
+  // ASTC 8x8 frames, so six different clips need no concurrent video decoders.
+  // Keep only visible loops and fall back to the original media on any miss.
+  const astc = hdmi && gl.getExtension('WEBGL_compressed_texture_astc')
+  const movies = new Map()
+  const frameBytes = W * H / 4
+  const movieBytes = 360 * frameBytes
+  async function fetchMovie(file, movie) {
+    try {
+      const response = await fetch(getURL(file) + '.astc', {
+        signal: movie.controller.signal, cache: 'no-store',
+      })
+      if (!response.ok || Number(response.headers.get('Content-Length')) !== movieBytes)
+        throw Error('No matching HDMI sidecar')
+      // Stream directly into the final buffer. Avoid a second ~80 MiB copy
+      // per clip while the first scene loads.
+      const reader = response.body.getReader()
+      const data = new Uint8Array(movieBytes)
+      let count = 0
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        data.set(value, count)
+        count += value.length
+      }
+      if (count !== movieBytes) throw Error('Incomplete HDMI sidecar')
+      movie.frames = data
+    } catch {
+      movie.controller.abort()
+    }
+  }
+  function planMovies(p, scenes, output) {
+    const wanted = new Set()
+    for (const scene of scenes) {
+      for (const s of p.surfaces) {
+        if (s.hidden || s.blank || !plainQuad(s) || (s.output && s.output !== output) ||
+            (p.solo && p.solo !== s.id)) continue
+        const b = scene.layers[s.id]
+        if (b && !b.beats && !b.contour && /^[0-9]+\.mp4$/.test(b.source) &&
+            p.assets?.some(a => a.file === b.source && a.tides)) wanted.add(b.source)
+        if (wanted.size >= 6) break
+      }
+      if (wanted.size >= 6) break
+    }
+    for (const [file, movie] of movies) {
+      if (wanted.has(file)) continue
+      movie.controller.abort()
+      if (movie.texture) gl.deleteTexture(movie.texture)
+      movie.frames?.buffer.transfer?.(0)
+      movies.delete(file)
+    }
+    for (const file of wanted) {
+      if (movies.has(file)) continue
+      const movie = { controller: new AbortController(), videoWidth: W, videoHeight: H, readyState: 4 }
+      movies.set(file, movie)
+      fetchMovie(file, movie)
+    }
+  }
   function playback(b, t, time, used, clock, preload = false) {
     const file = receiver && b.cast ? b.cast : b.source
     if (receiver && /^\d+\.(mp4|webm)$/.test(file)) {
@@ -932,6 +990,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (b.span || b.contour || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
     const procedural = isPattern(b.source)
     const loopVideo = !procedural && p.assets?.some(a => a.file === b.source && a.tides)
+    if (movies.get(b.source)?.frames) return false
     if (!procedural && b.react && level && !loopVideo) return false
     const t = Math.max(0, time - p.start) / 1000 * (b.speed ?? 1)
     const el = procedural ? buffer : playback(b, t, time, used, clock)
@@ -1115,6 +1174,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const mix = mixer(live ? p : null, time, clock)
     const steps = live && (p.fx?.length || p.pad) ? rackSteps(p, clock) : null
     audio = listen(time, clock, inputLevel)
+    if (astc) planMovies(p, !live ? [] : mix ? [mix.from.scene, mix.to.scene] : [p.scenes[p.active]], output)
     let directFade = false
     if (hdmi) {
       // On a single opaque quad, blending the second pass directly over the
@@ -1128,16 +1188,6 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       directFade = mix?.type === 'crossfade' && !steps?.length && p.surfaces.length === 1 &&
         plainQuad(s) && !s.blank && !s.left && !s.right && !s.top && !s.bottom &&
         (p.intensity ?? 1) >= 1 && opaque(mix.from) && opaque(mix.to)
-      // The kiosk scales the entire normalized mesh. Budget for two live
-      // shaders plus the compositor during a transition on the Mali GPU.
-      const hasFlow = scene => Object.values(scene.layers).some(b => flowKey(b,p))
-      const fast = live && (mix ? hasFlow(mix.from.scene) || hasFlow(mix.to.scene)
-        : hasFlow(p.scenes[p.active]))
-      const width = !fast ? W : (mix && !directFade) || steps?.length ? 352 : 512
-      if (canvas.width !== width) {
-        canvas.width = width
-        canvas.height = width * H / W
-      }
     }
     if (setBounds) viewport = setBounds(live && !mix && !steps?.length ? p : null, output)
     const history = pulse.sample(time, clock, inputLevel)
@@ -1311,7 +1361,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             ready = false
             continue
           }
-          const el = map?.naturalWidth ? map : playback(b, t, time, used, clock)
+          const movie = !b.beats && !b.contour && movies.get(b.source)
+          const el = movie?.frames ? movie : map?.naturalWidth ? map : playback(b, t, time, used, clock)
           const linked = el === map && scene.wallPulse
           if (el !== map) motion = null
           if (el === map) gl.uniform1f(traceTime, linked ? (pulseEnabled ? -2 : .3) : (t % 20) / 20)
@@ -1345,7 +1396,14 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           }
           el.texture ??= texture()
           gl.bindTexture(gl.TEXTURE_2D, el.texture)
-          if (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0)) {
+          if (el === movie) {
+            const index = Math.floor(t * 30) % 360
+            if (el.uploaded !== index) {
+              gl.compressedTexImage2D(gl.TEXTURE_2D, 0, astc.COMPRESSED_RGBA_ASTC_8x8_KHR, W, H, 0,
+                el.frames.subarray(index * frameBytes, (index + 1) * frameBytes))
+              el.uploaded = index
+            }
+          } else if (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0)) {
             // JPEG sheets have no alpha. Pack two bytes per pixel on Cast.
             if (el.tile)
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, el)

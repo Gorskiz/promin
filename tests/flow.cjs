@@ -123,6 +123,8 @@ async function main() {
         return bytes
       }
       const left = sample(0), mid = sample(0,.5), right = sample(1)
+      if (gl.drawingBufferWidth !== 1280 || gl.drawingBufferHeight !== 720)
+        throw Error('HDMI shader resolution changed')
       if (mid.length !== left.length) throw Error('Crossfade resized the projection')
       for (let i=0; i<mid.length; i+=17) {
         if (Math.abs(mid[i]-(left[i]+right[i])/2) > 2) throw Error('Crossfade pixel mismatch')
@@ -131,6 +133,31 @@ async function main() {
       b.source = 'Solid'
       draw(p,22000)
       if (canvas.width !== 1280 || gl.getError()) throw Error('Failed to restore ordinary scene')
+      const wall = defaults()
+      wall.start = 0
+      wall.transition.type = 'cut'
+      wall.surfaces = flowNames.slice(0,6).map((name,i) => {
+        const id = 'tile'+i
+        wall.scenes[0].layers[id] = {source:name, react:true}
+        return {id, points:full.map(([x,y]) => [(i%3+x)/3, (Math.floor(i/3)+y)/2])}
+      })
+      function renderWall(time) {
+        draw(wall,time,0,.8,false,{bands:{bass:.8}})
+        const bytes = new Uint8Array(1280*720*4)
+        gl.readPixels(0,0,1280,720,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
+        if (gl.drawingBufferWidth !== 1280 || gl.drawingBufferHeight !== 720 || gl.getError())
+          throw Error('Expected a full-size six-panel wall')
+        return bytes
+      }
+      const first = renderWall(23000), second = renderWall(23500)
+      for (let i=0; i<6; i++) {
+        let moves = false
+        for (let y=10; y<360; y+=20) for (let x=10; x<426; x+=20) {
+          const j = ((Math.floor(i/3)*360+y)*1280 + 426*(i%3)+x)*4
+          if (Math.abs(first[j]-second[j])>4) moves = true
+        }
+        if (!moves) throw Error('Static HDMI tile '+i)
+      }
       return capture && proof.toDataURL()
     }, Boolean(process.env.FLOW_PROOF))
     assert.deepEqual(errors, [])

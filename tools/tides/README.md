@@ -31,3 +31,15 @@ All geometry, lighting and textures are calculated in GLSL. The renderer samples
 Copy the rendered pack and `install.py` to the server. From the directory containing `promin-data`, run `python3 install.py pack`. Use `--data` and `--port` for a different data directory or port. The installer reads the local controller key, uploads videos and posters through the loopback API and appends only missing titles. It preserves the active scene, surfaces and existing media. It stops on a revision conflict. A failed run may leave unreferenced uploads.
 
 Select a loop in Imports to apply it to the current layer. Test at normal speed on a single quad with original brightness and saturation. Multi-surface mapping, extra effects and crossfades have separate rendering costs.
+
+## Six-surface HDMI playback
+
+The K2B kiosk draws at 1280 × 720 with a 30 Hz frame schedule. To avoid decoding multiple H.264 streams during playback, prepare the 12-second masters on a desktop with FFmpeg and FFprobe. For example, run this command in the Tides tools directory.
+
+```sh
+uv run hdmi.py "masters/Dreamcore - Lost Key.mp4" 123.mp4.astc
+```
+
+Replace `123.mp4` with the exact stored filename of the corresponding Tides asset. Place the resulting file beside that MP4 in the server's media directory. Keep the MP4 for previews and fallback. The optional stream holds 360 GPU-compressed ASTC 8×8 frames and takes 82,944,000 bytes per loop. Compression can soften fine detail. Regenerate these files separately after restoring a room with new media filenames.
+
+Use normal playback speed on unmasked quads. The kiosk loads up to six distinct visible loops, shares clips across surfaces and releases them when they leave the scene. Until loading finishes, or on devices without ASTC support, playback uses the original MP4. Allow about 30 seconds for a new six-clip layout on the K2B before a cue. Use cuts for the lowest GPU load. Transitions, masks, additional effects, tempo-locked clips and a seventh independent video can run slower.

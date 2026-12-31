@@ -80,7 +80,7 @@ const url = process.env.PROMIN_TEST_URL
     const transform = await video.evaluate(el => el.style.transform)
     const signal = await fetch(url + 'preview', { method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({level:.94, bands:{bass:.94,kick:.68,hat:.4}}) })
+      body: JSON.stringify({project:p, level:.94, bands:{bass:.94,kick:.68,hat:.4}}) })
     assert.ok(signal.ok)
     await page.waitForFunction(before => {
       const v = document.querySelector('#screen + div video')
