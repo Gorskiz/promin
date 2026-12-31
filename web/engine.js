@@ -364,7 +364,7 @@ export function contourBounds(p, output) {
   return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
 }
 
-export function renderer(canvas, getURL, makePatterns, setBounds) {
+export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) {
   const receiver = !!makePatterns
   canvas.width = W
   canvas.height = H
@@ -372,7 +372,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
     alpha: false,
     depth: false,
     desynchronized: receiver,
-    preserveDrawingBuffer: !receiver,
+    preserveDrawingBuffer: !receiver && !hdmi,
     antialias: !receiver,
   })
   if (!gl) throw Error('WebGL unavailable. Enable hardware acceleration.')
@@ -823,7 +823,114 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
     return [(W - dw) * (0.5 + (b.panX || 0)), (H - dh) * (0.5 + (b.panY || 0)), dw, dh]
   }
   const isPattern = source => source === 'Midnight' || effects.includes(source)
-  function paint(p, s, b, t, time, used, clock, level) {
+  // Let the compositor project a plain quad directly. It can retain an image
+  // or a decoded video frame without another full-size upload on every tick.
+  let plane, planeSource, planeMap
+  // One bounded set of full-size frames for deterministic eight-second loops.
+  // Retain source pixels, never the projected quad, so mapping stays live.
+  const loopRate = 30
+  let loop
+  function releaseLoop() {
+    if (!loop) return
+    for (const frame of loop.frames) frame?.close()
+    loop = null
+  }
+  function loopFrame(b, t, level) {
+    if (!(nyeNames.includes(b.source) || festive.includes(b.source)) ||
+        b.routes?.length || (b.react && level) || typeof createImageBitmap !== 'function') {
+      releaseLoop()
+      return null
+    }
+    if (loop?.source !== b.source || loop.color !== b.color) {
+      releaseLoop()
+      loop = { source: b.source, color: b.color, frames: [], pending: new Set(),
+        since: performance.now(), samples: 0 }
+    }
+    // Avoid allocating a cache or limiting smooth sources to the cache rate.
+    if (loop.samples < 12) {
+      loop.samples++
+      return null
+    }
+    loop.fps ??= 12000 / Math.max(1, performance.now() - loop.since)
+    if (loop.fps >= loopRate * Math.min(1, b.speed ?? 1)) return null
+    const index = Math.round(t * loopRate) % (8 * loopRate)
+    if (loop.frames[index]) {
+      if (loop.last !== index) ctx.drawImage(loop.frames[index], 0, 0)
+      loop.last = index
+      return true
+    }
+    return { index, cache: loop }
+  }
+  function direct(p, output, time, inputLevel, clock, used) {
+    const scene = p.scenes[p.active]
+    if (scene.wallPulse || (p.intensity ?? 1) !== 1 || (p.saturation ?? 1) !== 1) return false
+    const visible = p.surfaces.filter(s => !s.hidden && (!s.output || s.output === output)
+      && (!p.solo || p.solo === s.id) && scene.layers[s.id])
+    if (visible.length !== 1) return false
+    const s = visible[0]
+    if (s.blank || s.bendX || s.bendY || s.mesh || s.curves || s.mask?.length || s.correction ||
+        s.left || s.top || s.right || s.bottom || (s.shape && s.shape !== 'Quad')) return false
+    const { layer: b, level } = reactiveLayer(scene.layers[s.id], clock, inputLevel)
+    if (b.span || b.contour || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
+    const procedural = isPattern(b.source)
+    if (!procedural && b.react && level) return false
+    const t = Math.max(0, time - p.start) / 1000 * (b.speed ?? 1)
+    const el = procedural ? buffer : playback(b, t, time, used, clock)
+    if (!plane) {
+      plane = document.createElement('div')
+      plane.style.cssText = 'position:fixed;top:0;left:0;width:1280px;height:720px;overflow:hidden;transform-origin:0 0;will-change:transform;pointer-events:none'
+    }
+    if (!plane.isConnected) canvas.after(plane)
+    if (el !== planeSource) {
+      plane.replaceChildren(el)
+      planeSource = el
+      el.style.cssText = 'position:absolute;top:0;left:0;max-width:none;max-height:none'
+    }
+    const w = canvas.clientWidth, h = canvas.clientHeight
+    if (planeMap?.surface !== s || planeMap.w !== w || planeMap.h !== h) {
+      // Convert the same homogeneous warp used by the mesh to CSS pixels.
+      const project = warp(s.points)
+      const [x, y] = project(0, 0)
+      const [a, b, u] = project(1, 0), [c, d, v] = project(0, 1)
+      const matrix = [
+        (a*u-x)*w/W, (b*u-y)*h/W, 0, (u-1)/W,
+        (c*v-x)*w/H, (d*v-y)*h/H, 0, (v-1)/H,
+        0, 0, 1, 0, x*w, y*h, 0, 1,
+      ]
+      plane.style.transform = 'matrix3d(' + matrix.join(',') + ')'
+      planeMap = { surface: s, w, h }
+    }
+    const pulse = b.react && procedural && !festive.includes(b.source) &&
+      !nyeNames.includes(b.source) && !b.target
+    plane.style.opacity = (b.opacity ?? 1) * (pulse ? .25 + .75 * level : 1)
+    if (procedural) {
+      const frame = loopFrame(b, t, level)
+      if (frame !== true) {
+        paint(p, s, b, frame ? frame.index / loopRate : t, time, used, clock, level, false)
+        if (frame && (b.source !== 'Santa Shuffle' || santa?.naturalWidth)) {
+          const { cache, index } = frame
+          cache.last = index
+          if (!cache.pending.has(index) && cache.pending.size < 3) {
+            cache.pending.add(index)
+            createImageBitmap(buffer).then(bitmap => {
+              if (loop === cache) cache.frames[index] = bitmap
+              else bitmap.close()
+            }).catch(() => {}).finally(() => cache.pending.delete(index))
+          }
+        }
+      }
+    } else if (el.videoWidth || el.naturalWidth) {
+      releaseLoop()
+      const [x, y, width, height] = fit(el, b, level)
+      el.style.width = width + 'px'
+      el.style.height = height + 'px'
+      el.style.transform = 'translate(' + x + 'px,' + y + 'px)'
+    }
+    canvas.style.visibility = 'hidden'
+    return true
+  }
+
+  function paint(p, s, b, t, time, used, clock, level, upload = true) {
     ctx.clearRect(0, 0, W, H)
     ctx.save()
     if (s.shape === 'Ellipse') {
@@ -873,7 +980,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
       ctx.fill()
       ctx.restore()
     }
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
+    if (upload) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
   }
   // A receiver gets a new immutable set of surfaces on each edit. Upload
   // all of its vertices together, then reuse the buffer until the next edit.
@@ -881,7 +988,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
   let previous, previousPulse
   const ranges = new Map()
   function prepare(surfaces, pulsing) {
-    if (receiver && surfaces === previous && previousPulse === pulsing) return
+    if ((receiver || hdmi) && surfaces === previous && previousPulse === pulsing) return
     previousPulse = pulsing
     previous = surfaces
     ranges.clear()
@@ -950,7 +1057,15 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
       waves[i*3+1] = hue
       waves[i*3+2] = strength
     }
-    if (!p.black) prepare(p.surfaces, !!(p.scenes[p.active].wallPulse || mix?.to.scene.wallPulse || mix?.from.scene.wallPulse))
+    const projected = hdmi && live && !mix && !steps?.length && direct(p, output, time, inputLevel, clock, used)
+    if (!projected && plane?.isConnected) {
+      releaseLoop()
+      plane.remove()
+      plane.replaceChildren()
+      planeSource = null
+      canvas.style.visibility = ''
+    }
+    if (!projected && !p.black) prepare(p.surfaces, !!(p.scenes[p.active].wallPulse || mix?.to.scene.wallPulse || mix?.from.scene.wallPulse))
     let slot = 0
     if (mix || steps?.length) {
       if (!rack) {
@@ -969,7 +1084,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
         rack.reset()
         processing = false
       }
-      drawScene(p, p.scenes[p.active], p.start, null, time, output, inputLevel,
+      if (!projected) drawScene(p, p.scenes[p.active], p.start, null, time, output, inputLevel,
         editing, clock, used, takeover, 0)
     }
     const cue = p.nextScene ?? p.mix?.index

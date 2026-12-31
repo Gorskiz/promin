@@ -30,6 +30,18 @@ const errors = []
     await output.goto(url + '?output=1')
     await output.waitForFunction(() => document.body.className === 'output')
     const canvas = output.locator('#screen')
+    for (const [width, height] of [[1024, 768], [1440, 900], [1280, 720]]) {
+      await output.setViewportSize({ width, height })
+      await page.waitForFunction(([w, h]) =>
+        document.querySelector('#resolution').textContent === w + ' × ' + h, [width, height])
+      assert.deepEqual(await canvas.boundingBox(), { x: 0, y: 0, width, height })
+      assert.equal(await canvas.evaluate(c => getComputedStyle(c).objectFit), 'fill')
+      const frame = await page.locator('#frame').boundingBox()
+      assert(Math.abs(frame.width / frame.height - width / height) < 0.001)
+      const handles = await page.locator('#handles').evaluate(el => el.getAttribute('viewBox'))
+      assert.equal(handles, '0 0 ' + width + ' ' + height)
+    }
+    assert.equal((await state()).rev, 1, 'Resizing HDMI must not edit the room')
     const lit = () =>
       canvas.evaluate((c) => {
         const gl = c.getContext('webgl'),

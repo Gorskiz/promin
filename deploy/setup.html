@@ -138,7 +138,7 @@
   <script>
     const $ = (id) => document.getElementById(id)
     const form = document.querySelector('form')
-    let permanent = false
+    let permanent = false, boxKey
     const list = $('list'),
       kind = $('kind'),
       pass = $('pass'),
@@ -172,14 +172,29 @@
           : 'Looking for Wi-Fi…',
       )
       try {
+        let payload = data
+        if (join && boxKey) {
+          const sender = nacl.box.keyPair()
+          const nonce = nacl.randomBytes(nacl.box.nonceLength)
+          const bytes = new TextEncoder().encode(JSON.stringify(data))
+          const hex = values => Array.from(values, v => v.toString(16).padStart(2, '0')).join('')
+          payload = { action: 'join', sender: hex(sender.publicKey), nonce: hex(nonce),
+            message: hex(nacl.box(bytes, nonce, boxKey, sender.secretKey)) }
+        }
         const response = await fetch('/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
+          body: JSON.stringify(payload),
           signal: AbortSignal.timeout(50000),
         })
         if (!response.ok) throw Error()
         const result = await response.json()
+        if (result.box) boxKey = Uint8Array.from(result.box.match(/../g), v => parseInt(v, 16))
+        if (result.joining) {
+          form.hidden = true
+          message('The setup network will close while Promin tries to connect. If it comes back, reconnect and check the password.', 'success')
+          return
+        }
         if (result.permanent) {
           permanent = true
           $('instructions').textContent =

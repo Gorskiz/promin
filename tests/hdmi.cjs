@@ -1,0 +1,83 @@
+// Run with ffmpeg and a disposable empty local Promin server.
+const { chromium } = require('playwright')
+const { execFileSync } = require('node:child_process')
+const assert = require('node:assert/strict')
+const url = process.env.PROMIN_TEST_URL
+;(async () => {
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/\d+\/$/)
+  assert.equal((await (await fetch(url + 'state')).json()).project.rev, 0)
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN, args: ['--enable-unsafe-swiftshader'],
+  })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } })
+    page.setDefaultTimeout(6000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.addInitScript(() => {
+      // Simulate a slow display so the adaptive cache engages on fast hosts.
+      const request = window.requestAnimationFrame.bind(window)
+      window.requestAnimationFrame = fn => setTimeout(() => request(fn), 50)
+      const close = ImageBitmap.prototype.close
+      const capture = window.createImageBitmap
+      window.capturedFrames = window.closedFrames = 0
+      window.createImageBitmap = async (...args) => {
+        const frame = await capture(...args)
+        window.capturedFrames++
+        return frame
+      }
+      ImageBitmap.prototype.close = function () {
+        window.closedFrames++
+        close.call(this)
+      }
+    })
+    const points = [[.1,.1],[.9,.2],[.8,.9],[.2,.8]]
+    const layer = { source: 'Laser Horizon', fit: 'Stretch', opacity: 1 }
+    const p = { rev: 0, version: 1, assets: [], active: 0, bpm: 120, start: Date.now(),
+      surfaces: [{ id: 's', name: 'screen', points }],
+      scenes: [{ name: 'test', layers: { s: layer } }] }
+    const save = async () => {
+      const r = await fetch(url + 'state', { method: 'POST', body: JSON.stringify(p),
+        headers: { 'Content-Type': 'application/json' } })
+      assert.ok(r.ok)
+      p.rev = await r.json()
+    }
+    const upload = async (ext, args) => {
+      const body = execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i',
+        'testsrc2=size=1280x720:rate=30', ...args, 'pipe:1'], { maxBuffer: 8*1024*1024 })
+      const r = await fetch(url + 'upload/' + ext, { method:'POST', body })
+      assert.ok(r.ok)
+      layer.source = await r.json()
+      p.assets.push({ file: layer.source, name: 'test.' + ext })
+      await save()
+    }
+    await save()
+    await page.goto(url + '?output=1&kiosk=1')
+    await page.waitForSelector('#screen + div canvas')
+    await page.waitForFunction(() => window.capturedFrames >= 3)
+    await upload('png', ['-frames:v','1','-c:v','png','-f','image2pipe'])
+    await page.waitForFunction(() => document.querySelector('#screen + div img')?.naturalWidth === 1280)
+    const corners = await page.locator('#screen + div').evaluate(el => {
+      const m = new DOMMatrix(getComputedStyle(el).transform)
+      return [[0,0],[1280,0],[1280,720],[0,720]].map(([x,y]) => {
+        const q = m.transformPoint(new DOMPoint(x,y))
+        return [q.x/q.w/innerWidth, q.y/q.w/innerHeight]
+      })
+    })
+    corners.flat().forEach((v,i) => assert.ok(Math.abs(v-points.flat()[i]) < .001))
+    await page.waitForFunction(() => window.closedFrames === window.capturedFrames)
+    await upload('mp4', ['-t','2','-c:v','libx264','-preset','ultrafast','-f','mp4','-movflags','frag_keyframe+empty_moov'])
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#screen + div video')
+      return v?.videoWidth === 1280 && v.getVideoPlaybackQuality().totalVideoFrames > 5 && !v.paused
+    })
+    p.black = true
+    await save()
+    await page.waitForSelector('#screen', { state: 'visible' })
+    assert.equal(await page.locator('#screen + div video').count(), 0)
+    assert.deepEqual(errors, [])
+    console.log('HDMI photo mapping, video playback and blackout passed')
+  } finally {
+    await browser.close()
+  }
+})()

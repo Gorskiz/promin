@@ -1,0 +1,52 @@
+# Run under the signed-in Windows account with this checkout and its Git credentials.
+$ErrorActionPreference = 'Stop'
+Set-Location (Resolve-Path "$PSScriptRoot/../..")
+$local = (Resolve-Path .promin-local).Path
+$env:GIT_TERMINAL_PROMPT = '0'
+$env:GCM_INTERACTIVE = 'never'
+$env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
+$env:CARGO_TARGET_DIR = "$local/k2-target"
+$target = Get-Content "$local/k2-host"
+$options = @('-o','BatchMode=yes','-o','ConnectTimeout=8','-o','StrictHostKeyChecking=yes',
+    '-o','HostKeyAlias=[127.0.0.1]:12222','-o','UserKnownHostsFile=.promin-local/k2known',
+    '-i',"$HOME/.ssh/id_ed25519")
+$line = git ls-remote --exit-code origin refs/heads/main
+if ($LASTEXITCODE -or $line -notmatch '^([0-9a-f]{40})\s') { throw 'Cannot read main' }
+$sha = $Matches[1]
+if ((Test-Path "$local/k2-revision") -and (Get-Content "$local/k2-revision") -eq $sha) { return }
+git fetch -q --no-tags origin refs/heads/main:refs/promin/k2-main
+if ($LASTEXITCODE -or (git rev-parse refs/promin/k2-main) -ne $sha) { throw 'Fetch failed or main changed' }
+$source = "$local/k2-target/source-$sha"
+New-Item -Force -ItemType Directory $source | Out-Null
+git archive -o "$local/k2.tar" $sha Cargo.toml Cargo.lock src web
+if ($LASTEXITCODE) { throw 'Archive failed' }
+tar.exe -xf "$local/k2.tar" -C $source
+if ($LASTEXITCODE) { throw 'Extract failed' }
+cargo build --manifest-path "$source/Cargo.toml" --locked --release --target aarch64-unknown-linux-musl
+if ($LASTEXITCODE) { throw 'Build failed' }
+$binary = "$env:CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/promin"
+$hash = (Get-FileHash $binary).Hash.ToLowerInvariant()
+scp @options $binary "${target}:incoming"
+if ($LASTEXITCODE) { throw 'Transfer failed' }
+$activate = @'
+set -eu
+test "$(sha256sum incoming | cut -d ' ' -f1)" = HASH
+chmod 700 incoming
+if test -x current; then cp current previous.tmp; else cp /usr/local/bin/promin previous.tmp; fi
+mv previous.tmp previous
+if test -f promin-data/room.json; then cp promin-data/room.json room.before; fi
+old=$(cat server.pid)
+mv incoming current
+kill "$old"
+sleep 3
+if test "$(cat server.pid)" != "$old" && wget -T 3 -qO- http://127.0.0.1:8787/health | grep -qx Promin; then
+    echo REVISION >revision
+else
+    mv previous current
+    kill "$(cat server.pid)" || true
+    exit 1
+fi
+'@
+($activate.Replace('HASH',$hash).Replace('REVISION',$sha).Replace("`r",'')) | ssh @options $target "tr -d '\r' | /bin/sh"
+if ($LASTEXITCODE) { throw 'Activation failed' }
+$sha | Set-Content -Encoding ascii "$local/k2-revision"

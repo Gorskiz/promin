@@ -29,6 +29,7 @@ type Api = Result<Json<V>, Error>;
 type Shared = Arc<Show>;
 struct Show {
     live: Mutex<live::Live>,
+    displays: Mutex<[(u32, u32, u64); 8]>,
     dir: PathBuf,
     doc: Mutex<V>,
     qr: Mutex<String>,
@@ -135,6 +136,15 @@ fn started_at(p: &V, fallback: u64) -> u64 {
         .map(|ms| ms.round() as u64)
         .unwrap_or(fallback)
 }
+// Display geometry is transient. Never modify room revisions when a window resizes.
+async fn display(State(s): State<Shared>, Json([output, width, height]): Json<[u32; 3]>) -> Api {
+    if !(1..=8).contains(&output) || !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
+        return Err(bad("Invalid display dimensions"));
+    }
+    s.displays.lock().await[output as usize - 1] = (width, height, now());
+    Ok(Json(V::Null))
+}
+
 async fn read(State(s): State<Shared>) -> Json<V> {
     let mut p = s.doc.lock().await;
     let t = now();
@@ -175,8 +185,11 @@ async fn read(State(s): State<Shared>) -> Json<V> {
     };
     let (meter, linked) = live::signals(&s, t).await;
     let usb = s.usb.lock().await.status();
+    let displays = (*s.displays.lock().await).map(|(w, h, seen)| {
+        (seen != 0 && t.saturating_sub(seen) < 15_000).then_some([w, h])
+    });
     Json(
-        json!({"project":*p,"now":t,"media":s.media,"cast":status,"usbMic":usb,"bands":meter.bands(),"motion":motion,"linked":linked,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
+        json!({"displays":displays,"project":*p,"now":t,"media":s.media,"cast":status,"usbMic":usb,"bands":meter.bands(),"motion":motion,"linked":linked,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
     )
 }
 async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
@@ -403,6 +416,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let media = format!("/m/{media}");
     let s = Arc::new(Show {
         live: Mutex::new(live),
+        displays: Mutex::new([(0, 0, 0); 8]),
         dir: dir.clone(),
         doc: Mutex::new(doc),
         qr: Mutex::new(qr),
@@ -435,6 +449,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .route("/state", get(read).post(update))
+        .route("/display", post(display))
         .route("/upload/{ext}", post(upload))
         .route("/cast", post(command))
         .route("/preview", post(live::preview))

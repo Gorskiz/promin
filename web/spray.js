@@ -44,9 +44,9 @@ export function paintLayer(stage) {
   stage.after(canvas)
   const sight = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   sight.setAttribute('viewBox', '0 0 1280 720')
-  sight.setAttribute('preserveAspectRatio', stage.id === 'screen' ? 'xMidYMid meet' : 'none')
+  sight.setAttribute('preserveAspectRatio', 'none')
   sight.setAttribute('class', 'paintSight')
-  sight.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;display:none'
+  sight.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;pointer-events:none;display:none'
   sight.innerHTML = '<g fill="none" stroke="white" stroke-width="2"><circle r="9" stroke="black" stroke-width="5"/><circle r="9"/><circle r="2" fill="white" stroke="black"/></g>'
   canvas.after(sight)
   let painted = false, aiming = false, timeout

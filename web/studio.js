@@ -206,6 +206,19 @@ function updateUsb(next) {
 let polling = false,
   clock = {},
   starting = false
+let displays = [], frameWidth = W, frameHeight = H
+function matchDisplay() {
+  if (output || drag) return
+  const [width, height] = displays[view - 1] ?? [W, H]
+  if (width === frameWidth && height === frameHeight) return
+  frameWidth = width
+  frameHeight = height
+  $('frame').style.setProperty('--output-ratio', String(width / height))
+  $('resolution').textContent = width + ' × ' + height
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height)
+  if (p) overlay()
+}
+
 async function poll() {
   if (polling) return
   polling = true
@@ -213,6 +226,8 @@ async function poll() {
     const start = Date.now(),
       s = await request('state')
     offset = s.now - (Date.now() + start) / 2
+    displays = s.displays ?? []
+    matchDisplay()
     cast = s.cast
     if (!output) {
       const live = cast?.devices?.find((d) => d.active && d.live && d.output === view)
@@ -256,9 +271,17 @@ async function poll() {
 }
 let motion = null, lastMotion = 0, hdmiDraft = null, signalsAt = -Infinity
 await poll()
-const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file)
+const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null,
+  !!output && new URLSearchParams(location.search).has('kiosk'))
 if (output) {
   document.body.className = 'output'
+  const reportSize = () => {
+    const { clientWidth, clientHeight } = stage
+    if (clientWidth && clientHeight)
+      request('display', [output, clientWidth, clientHeight]).catch(() => {})
+  }
+  new ResizeObserver(reportSize).observe(stage)
+  setInterval(reportSize, 5000)
   if (new URLSearchParams(location.search).has('gpu')) {
     stage.width = 1920
     stage.height = 1080
@@ -1093,6 +1116,7 @@ function ui() {
 function overlay() {
   svg.replaceChildren()
   if (mode === 'perform' || p.black || output) return
+  const W = frameWidth, H = frameHeight
   const size = W / (svg.getBoundingClientRect().width || W)
   function node(kind, attrs) {
     const n = document.createElementNS(svg.namespaceURI, kind)
@@ -1213,11 +1237,11 @@ svg.onpointermove = (e) => {
       .filter((s) => s !== surface())
       .flatMap((s) => s.points)
       .concat(full, [[0.5, 0.5]])
-    const tol = 7 / svg.getBoundingClientRect().width
+    const bounds = svg.getBoundingClientRect()
     if (snap) {
       for (const [u, v] of targets) {
-        if (Math.abs(x - u) < tol) x = u
-        if (Math.abs(y - v) < (tol * W) / H) y = v
+        if (Math.abs(x - u) < 7 / bounds.width) x = u
+        if (Math.abs(y - v) < 7 / bounds.height) y = v
       }
     }
     const [a, b] = surface().points[corner]
@@ -1573,6 +1597,7 @@ $('deploy').onclick = () => {
   input.value = view
   input.onchange = () => {
     view = +input.value
+    matchDisplay()
     overlay()
   }
   el('h3', content, 'Chromecast')

@@ -229,8 +229,8 @@ hr {
 }
 #frame {
   position: relative;
-  aspect-ratio: 16/9;
-  width: min(94cqw, 165cqh);
+  aspect-ratio: var(--output-ratio, 16 / 9);
+  width: min(94cqw, calc(93cqh * var(--output-ratio, 16 / 9)));
   background: black;
 }
 #screen,
@@ -315,7 +315,7 @@ dialog #notice {
   position: fixed;
   width: 100vw;
   height: 100dvh;
-  object-fit: contain;
+  object-fit: fill;
   background: black;
   inset: 0;
 }
@@ -686,7 +686,7 @@ input[type='checkbox'] {
 .toolGroup > div { padding: 0 10px 10px; min-width: 0; }
 .toolGroup > div > h3:first-child { display:none; }
 
-.output .paint { width:100vw; height:100dvh; object-fit:contain }
+.output .paint, .output .paintSight { width:100vw; height:100dvh; object-fit:fill }
 .output.hidePaint .paint { display:none !important }
 .sprayPad { position:relative; background:#090b10; overflow:hidden; cursor:crosshair }
 .sprayPad canvas { display:block; width:100%; height:auto }
