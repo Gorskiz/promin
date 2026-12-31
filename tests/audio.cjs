@@ -12,6 +12,20 @@ const spectrum = () => new Uint8Array(2048)
 const tracker = () => new SpectrumTracker(48000, 4096)
 const keys = ['sub', 'bass', 'lowMid', 'mid', 'presence', 'high']
 
+test('HDMI draws an early beat once without shifting the regular frames', async () => {
+  const { projectionClock } = await import('../web/beat.js')
+  const tick = projectionClock()
+  const drawn = []
+  for (let i=0; i<60; i++) {
+    const time = i*1000/60
+    if (tick(time, 1000+time, i >= 5 ? 1080 : 0)) drawn.push(i)
+  }
+  assert.deepEqual(drawn, [0,2,4,5,6,...Array.from({length:26},(_,i) => 8+2*i)])
+  assert.equal(tick(2000,3000,1080),true)
+  assert.equal(tick(2005,3005,3004),false)
+  assert.equal(tick(2017,3017,3004),true)
+})
+
 test('frequency windows follow sample rate and sparse tones remain visible', () => {
   for (const rate of [32000, 44100, 48000, 96000]) {
     const size = rate > 64000 ? 8192 : 4096

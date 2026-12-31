@@ -576,7 +576,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const programId = program(gl, prefix + vertex, prefix + fragment(name), ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
     for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
-                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing','drift'])
+                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing','drift','spin'])
       locations[name] = gl.getUniformLocation(programId, name)
     return locations
   }
@@ -1395,7 +1395,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         const variant = ungraded ? key + ':neutral' : key
         if (key && !flows.has(variant)) {
           const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '') +
-            (hdmi && key === 'Warehouse grid' ? '#define GRID_TABLE 1\n' : '')
+            (hdmi && key === 'Warehouse grid' ? '#define GRID_TABLE 1\n' : '') +
+            (hdmi && key === 'Body kaleid' ? '#define FOLDED_ANGLE 1\n' : '')
           flows.set(variant, compileMesh(flags, key))
         }
         if (opaque) opaqueMesh ??= compileMesh('#define OPAQUE_PANEL 1\n')
@@ -1426,6 +1427,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             uploadMask(time, clock.motion)
           }
           const score = flowScore(t, b.react ? audio : [0,0,0], key)
+          if (uniforms.spin) {
+            const rotation = .23*Math.sin(score[0])
+            gl.uniform3f(uniforms.spin, Math.cos(rotation), Math.sin(rotation), .17*Math.sin(2*score[0]))
+          }
           if (uniforms.drift) {
             uploadGrid ??= gridTable(gl, texture())
             uploadGrid(uniforms.drift, score)

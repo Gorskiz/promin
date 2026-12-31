@@ -97,10 +97,21 @@ export const acidCamera = {
       vec3(.03,.91,1.)*(abs(split-ink)+.57*mask.g+air*.18); `,
 
   'Body kaleid': `
+    #ifdef FOLDED_ANGLE
+    // The eight petals repeat every octant. Rotate once, then evaluate
+    // atan on [0,1] using an odd polynomial (error below .00002 rad).
+    vec2 axis=vec2(p.x+.001,p.y);
+    vec2 v=abs(mat2(spin.x,spin.y,-spin.y,spin.x)*axis);
+    float u=min(v.x,v.y)/max(.00001,max(v.x,v.y)), u2=u*u;
+    float a=u*(.999866+u2*(-.3302995+u2*(.180141+u2*(-.085133+.0208351*u2))));
+    float wobble=spin.z;
+    #else
     float a=atan(p.y,p.x+.001)+.23*sin(t);
+    float wobble=.17*sin(2.*t);
+    #endif
     float r=length(p)*(.87-.14*low);
     float petal=abs(fract(a*1.27323954)-.5);
-    vec2 q=vec2(petal*2.,abs(1.-mod(r+.17*sin(2.*t),2.)));
+    vec2 q=vec2(petal*2.,abs(1.-mod(r+wobble,2.)));
     vec3 m=texture2D(img,q).rgb;
     float seam=beam(35.*(petal-.31-.09*hit));
     vec3 dye=mix(vec3(.52,.015,1.),vec3(.02,1.,.8),m.r);

@@ -123,24 +123,27 @@ async function main() {
         }
         n++
       }
-      // Compare the HDMI lookup table against the analytic grid at 720p.
+      // Compare HDMI optimizations against the original shaders at 720p.
       const reference = document.createElement('canvas')
       const analytic = renderer(reference, x=>x)
       const refGL = reference.getContext('webgl')
-      b.source = 'Warehouse grid'
       p.start = 0
-      for (const [time,kick] of [[8000,0],[10500,.43],[14900,.09]]) {
-        const clock = {bands:{bass:.88,kick}}
-        const pixels = (render, context) => {
-          render(p,time,0,.88,false,clock)
-          const rgba = new Uint8Array(1280*720*4)
-          context.readPixels(0,0,1280,720,context.RGBA,context.UNSIGNED_BYTE,rgba)
-          return rgba
+      for (const source of ['Warehouse grid','Interactive']) {
+        b.source = source
+        b.cameraMode = 'Body kaleid'
+        for (const [time,kick] of [[8000,0],[10500,.43],[14900,.09]]) {
+          const clock = {motion,bands:{bass:.88,kick}}
+          const pixels = (render, context) => {
+            render(p,time,0,.88,false,clock)
+            const rgba = new Uint8Array(1280*720*4)
+            context.readPixels(0,0,1280,720,context.RGBA,context.UNSIGNED_BYTE,rgba)
+            return rgba
+          }
+          const a = pixels(draw,gl), b = pixels(analytic,refGL)
+          let delta = 0
+          for (let i=0; i<a.length; i++) delta += Math.abs(a[i]-b[i])
+          if (delta/a.length > 2) throw Error(source+' differed from reference by '+delta/a.length)
         }
-        const a = pixels(draw,gl), b = pixels(analytic,refGL)
-        let delta = 0
-        for (let i=0; i<a.length; i++) delta += Math.abs(a[i]-b[i])
-        if (delta/a.length > 2) throw Error('Grid differed from reference by '+delta/a.length)
       }
       // Fit the same entire camera mask into two different sized squares.
       // Include an animated canvas overlay to exercise the HDMI panel path.

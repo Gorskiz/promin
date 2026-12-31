@@ -180,6 +180,25 @@ function rotateInk(color, amount) {
   return '#' + rotated.join('')
 }
 
+// Pace ordinary HDMI frames at 30 Hz. If an onset lands between two ticks,
+// use the next display refresh immediately without moving the regular ticks.
+export function projectionClock() {
+  let next, last = -Infinity, shown = 0
+  return (time, now, beat) => {
+    const onset = beat > 0 && beat !== shown && now >= beat && now-beat < 100
+    if (time-last < 14) return false
+    if (time < next-4) {
+      if (!onset) return false
+    } else {
+      // Recover one missed refresh, but never queue a backlog of draws.
+      next = Math.max((next ?? time) + 1000/30, time + 20)
+    }
+    if (onset) shown = beat
+    last = time
+    return true
+  }
+}
+
 // One onset history for the entire output, sampled once per frame even in a mix.
 export class WallPulse {
   hits = []

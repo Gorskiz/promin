@@ -14,7 +14,7 @@ import { nextHalifaxMidnight } from './countdown.js'
 import { flowPreview, renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
 import { acidNames, acidModes } from './acid.js'
 import { flowNames } from './flow.js'
-import { microphone } from './beat.js'
+import { microphone, projectionClock } from './beat.js'
 import { setupWifi, secureController } from './wifi.js'
 const $ = (id) => document.getElementById(id),
   el = (tag, parent, text) => {
@@ -357,16 +357,11 @@ function preview(time, mic) {
       previewing = false
     })
 }
-let nextProjection = 0
+const projectFrame = projectionClock()
 function frame(time) {
   requestAnimationFrame(frame)
   if (!output && time - last < 30) return
-  // On the Mali kiosk, queueing two full-resolution WebGL frames per
-  // display update can starve the compositor. Keep the 30 Hz phase stable.
-  if (kiosk) {
-    if (time < nextProjection - 4) return
-    nextProjection = Math.max(nextProjection + 1000 / 30, time + 28)
-  }
+  if (kiosk && !projectFrame(time, now(), clock.beatAt)) return
   last = time
   const mic = audio?.read(now(), p.audio)
   if (mic) {

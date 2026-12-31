@@ -140,6 +140,9 @@ export function flowShader(name) {
     #ifdef GRID_TABLE
     uniform vec2 drift;
     #endif
+    #ifdef FOLDED_ANGLE
+    uniform vec3 spin;
+    #endif
     ${live ? `
     uniform vec4 framing;
     vec4 bodyAt(vec2 point) {
@@ -241,7 +244,7 @@ export function silhouettes(gl, texture) {
       history.unshift({time, data})
       history.length = Math.min(history.length, 32)
     }
-    const alpha = 1 - Math.exp(-(dt || 40) / 53)
+    const alpha = dt > 0 && dt < 600 ? 1 - Math.exp(-dt / 53) : 1
     for (const [channel, delay] of [0,155,360].entries()) {
       const f = history.find(x => time - x.time >= delay) || history.at(-1)
       const mask = f && time - f.time < 600 ? f.data : null
