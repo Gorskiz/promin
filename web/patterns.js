@@ -157,7 +157,7 @@ export function patterns(gl, texture) {
       if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
       const b = scene.layers[s.id]
       if (
-        !b ||
+        s.blank || !b ||
         !Object.prototype.hasOwnProperty.call(sources, b.source) ||
         b.span ||
         s.mask?.length >= 3 ||

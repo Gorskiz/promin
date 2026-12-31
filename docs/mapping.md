@@ -2,6 +2,14 @@
 
 Select a surface in **Map**. Unlock it to edit. **Close** discards a pending warp, picture adjustment or calibration and stops the temporary preview. Applying a change updates that surface across scenes. Use **Undo** to reverse it.
 
+## Pass an animation behind a gap
+
+1. In **Map**, fit a surface to each cupboard. Give both the same **Group** name to leave other surfaces alone.
+2. In **Create**, choose the animation on one cupboard and select **Span across group**. With no group, **Span across surfaces** includes every nonblank surface. This copies the current scene?s settings. Repeat after editing the source or speed. Each box shows its part of one wall-wide frame, so movement continues through the gap.
+3. If a wide surface also covers the gap, add **+ Blank box** and drag its corners over the area to keep dark. Use **Raise** and **Lower** to position it above the animation and below any foreground content. Separate boxes with nothing underneath already leave the gap dark.
+
+Blank boxes block the layers below them across scenes. **Hide** reveals the layers below. Turn off **Blank** in Map to use the box as a normal surface. The alignment grid still shows on blank boxes.
+
 ## Align from a phone
 
 1. Save the current setup in **Profiles**. Select **Calibrate** and **Project markers**. The temporary grid covers the assigned projector or the current output for a shared surface. Use a live output with normal brightness and saturation. Turn off Solo, effects and mixing first.

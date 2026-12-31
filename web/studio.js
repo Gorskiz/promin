@@ -418,20 +418,22 @@ function go(i) {
     p.solo = null
   })
 }
-function addSurface(duplicate) {
+function addSurface(duplicate, blank = false) {
   change(() => {
     const id = 's' + Date.now(),
       s = duplicate
         ? copy(surface())
         : { points: copy(full).map(([x, y]) => [0.25 + x * 0.5, 0.25 + y * 0.5]) }
     s.id = id
-    s.name = 'Surface ' + (p.surfaces.length + 1)
+    if (blank) s.blank = true
+    s.name = (s.blank ? 'Blank ' : 'Surface ') + (p.surfaces.length + 1)
     s.locked = false
     if (duplicate) s.points = s.points.map(([x, y]) => [x * 0.94 + 0.055, y * 0.94 + 0.05])
     for (const c of p.scenes)
       c.layers[id] = duplicate
         ? copy(c.layers[surface().id])
         : { source: 'Contour', color: '#f79b76' }
+    if (blank) p.solo = null
     sel = p.surfaces.push(s) - 1
     mode = 'map'
     masking = false
@@ -463,6 +465,7 @@ function mapTools(s) {
   )
   advancedMapping(tools())
   if (s.locked) return
+  toggle(line, 'Blank', s, 'blank', true)
   button(side, 'Realign room', realign)
   const arrows = row(side)
   arrows.classList.add('corners')
@@ -782,6 +785,10 @@ function micTools() {
   )
 }
 function createTools(b) {
+  if (surface().blank) {
+    el('p', side, 'This box blocks layers below it in every scene. Turn off Blank in Map to show its content.')
+    return
+  }
   const current = p.assets.find(a => a.file === b.source)?.name || b.source
   button(side, 'Browse library \u00b7 ' + current, browse).className = 'sourcePicker'
   if (b.source === 'Santa Shuffle') el('small', side, 'Dancing Santa by FG-A.com')
@@ -803,6 +810,17 @@ function createTools(b) {
   field('Speed', b, 'speed', 'range', [0.25, 4, 0.05])
   const r = row(side)
   toggle(r, 'Span', b, 'span')
+  const group = surface().group
+  const targets = p.surfaces.filter(s => !s.blank && (!group || s.group === group))
+  if (targets.length > 1) {
+    button(side, group ? 'Span across group' : 'Span across surfaces', () =>
+      change(() => {
+        for (const s of targets) scene().layers[s.id] = { ...copy(b), span: true }
+        invalidate()
+      }),
+    )
+    el('small', side, 'Copy this layer to ' + targets.length + ' surfaces as one wall-wide image. Apply again after edits.')
+  }
   if (b.contour) {
     toggle(r, 'Wall pulse', scene(), 'wallPulse')
     if (b.contour.details && scene().wallPulse) toggle(r, 'Object animation', scene(), 'objectMotion')
@@ -819,7 +837,7 @@ function createTools(b) {
   micTools()
   button(side, 'Apply across surfaces', () =>
     change(() => {
-      for (const s of p.surfaces) scene().layers[s.id] = copy(b)
+      for (const s of p.surfaces) if (!s.blank) scene().layers[s.id] = copy(b)
       invalidate()
     }),
   )
@@ -1002,6 +1020,7 @@ function ui() {
     )
   } else {
     button(list, '＋ Surface', () => addSurface(false))
+    button(list, '+ Blank box', () => addSurface(false, true))
     p.surfaces.forEach((s, i) => {
       const b = button(
         list,
@@ -1016,9 +1035,9 @@ function ui() {
       b.classList.add('item')
       const dot = el('i', b)
       dot.className = 'swatch'
-      dot.style.backgroundColor = scene().layers[s.id].color
+      dot.style.backgroundColor = s.blank ? '#000' : scene().layers[s.id].color
       el('span', b, s.name)
-      el('small', b, s.hidden ? 'Hidden' : s.locked ? 'Lock' : String(i + 1))
+      el('small', b, s.hidden ? 'Hidden' : s.blank ? 'Blank' : s.locked ? 'Lock' : String(i + 1))
     })
     const r = row(list)
     for (const [label, d] of [
@@ -1055,9 +1074,9 @@ function ui() {
       ctx.beginPath()
       surf.points.forEach(([x, y]) => ctx.lineTo(x * 112, y * 63))
       ctx.closePath()
-      ctx.strokeStyle = s.layers[surf.id].color || '#fff'
+      ctx.strokeStyle = surf.blank ? '#000' : s.layers[surf.id].color || '#fff'
       ctx.stroke()
-      ctx.globalAlpha = 0.38
+      ctx.globalAlpha = surf.blank ? 1 : 0.38
       ctx.fillStyle = ctx.strokeStyle
       ctx.fill()
       ctx.globalAlpha = 1
