@@ -290,14 +290,25 @@ const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '
   kiosk)
 if (output) {
   document.body.className = 'output'
+  const desktopGPU = new URLSearchParams(location.search).has('gpu')
   const reportSize = () => {
     const { clientWidth, clientHeight } = stage
+    if (kiosk && !desktopGPU && clientWidth && clientHeight) {
+      // Match the actual HDMI pixels on XGA projectors. A 16:9 buffer
+      // resampled to 4:3 loses vertical detail and adds a compositor pass.
+      const w = Math.round(clientWidth * devicePixelRatio)
+      const h = Math.round(clientHeight * devicePixelRatio)
+      const native = w*h <= W*H
+      const width = native ? w : W, height = native ? h : H
+      if (stage.width !== width) stage.width = width
+      if (stage.height !== height) stage.height = height
+    }
     if (clientWidth && clientHeight)
       request('display', [output, clientWidth, clientHeight]).catch(() => {})
   }
   new ResizeObserver(reportSize).observe(stage)
   setInterval(reportSize, 5000)
-  if (new URLSearchParams(location.search).has('gpu')) {
+  if (desktopGPU) {
     stage.width = 1920
     stage.height = 1080
   }

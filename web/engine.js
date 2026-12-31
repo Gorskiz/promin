@@ -855,24 +855,16 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       })
       if (!response.ok || Number(response.headers.get('Content-Length')) !== movieBytes)
         throw Error('No matching HDMI sidecar')
-      // Give each frame its own backing store so it can be released as
-      // soon as that frame becomes a resident compressed GPU texture.
+      // Stream directly into the final buffer. Avoid a second ~80 MiB copy
+      // per clip while the first scene loads.
       const reader = response.body.getReader()
-      const data = []
+      const data = new Uint8Array(movieBytes)
       let count = 0
       while (true) {
         const { value, done } = await reader.read()
         if (done) break
-        for (let offset = 0; offset < value.length;) {
-          const index = Math.floor(count / frameBytes)
-          const start = count % frameBytes
-          const n = Math.min(frameBytes - start, value.length - offset)
-          if (index >= 360) throw Error('Oversized HDMI sidecar')
-          if (!start) data.push({ pixels: new Uint8Array(frameBytes) })
-          data[index].pixels.set(value.subarray(offset, offset+n), start)
-          count += n
-          offset += n
-        }
+        data.set(value, count)
+        count += value.length
       }
       if (count !== movieBytes) throw Error('Incomplete HDMI sidecar')
       movie.frames = data
@@ -896,10 +888,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     for (const [file, movie] of movies) {
       if (wanted.has(file)) continue
       movie.controller.abort()
-      for (const frame of movie.frames || []) {
-        if (frame.texture) gl.deleteTexture(frame.texture)
-        frame.pixels?.buffer.transfer?.(0)
-      }
+      if (movie.texture) gl.deleteTexture(movie.texture)
+      movie.frames?.buffer.transfer?.(0)
       movies.delete(file)
     }
     for (const file of wanted) {
@@ -1481,20 +1471,16 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
               (v + 0.5) / el.sheetHeight,
             )
           }
+          el.texture ??= texture()
+          gl.bindTexture(gl.TEXTURE_2D, el.texture)
           if (el === movie) {
-            const frame = el.frames[Math.floor(t * 30) % 360]
-            if (frame.pixels) {
-              frame.texture = texture()
+            const index = Math.floor(t * 30) % 360
+            if (el.uploaded !== index) {
               gl.compressedTexImage2D(gl.TEXTURE_2D, 0, astc.COMPRESSED_RGBA_ASTC_8x8_KHR, W, H, 0,
-                frame.pixels)
-              frame.pixels.buffer.transfer?.(0)
-              frame.pixels = null
-            } else gl.bindTexture(gl.TEXTURE_2D, frame.texture)
-          } else {
-            el.texture ??= texture()
-            gl.bindTexture(gl.TEXTURE_2D, el.texture)
-          }
-          if (el !== movie && (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0))) {
+                el.frames.subarray(index * frameBytes, (index + 1) * frameBytes))
+              el.uploaded = index
+            }
+          } else if (b.source === 'Studio feed' || el.uploaded !== (el.currentTime ?? 0)) {
             // JPEG sheets have no alpha. Pack two bytes per pixel on Cast.
             if (el.tile)
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, el)

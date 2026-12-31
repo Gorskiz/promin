@@ -609,14 +609,17 @@ fn stream_events(
     key: Option<(String, IpAddr)>,
     output: u64,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let feed = stream::unfold((s, key, None), move |(s, key, mut last)| async move {
+    // A watch cursor remembers an onset even while the previous camera
+    // event is being written. Only the latest reading is ever needed.
+    let beats = s.audio_ready.subscribe();
+    let feed = stream::unfold((s, key, None, beats), move |(s, key, mut last, mut beats)| async move {
         loop {
             if last.is_some() {
                 // A USB period can arrive just after a monitor update. Wake
                 // the local output immediately, keeping Cast traffic paced.
                 let interval = Duration::from_millis(24);
                 if key.is_none() {
-                    let _ = tokio::time::timeout(interval, s.audio_ready.notified()).await;
+                    let _ = tokio::time::timeout(interval, beats.changed()).await;
                 } else {
                     tokio::time::sleep(interval).await;
                 }
@@ -670,7 +673,7 @@ fn stream_events(
             drop(live);
             drop(saved);
             last = Some(stamp);
-            return Some((Ok(Event::default().data(msg.to_string())), (s, key, last)));
+            return Some((Ok(Event::default().data(msg.to_string())), (s, key, last, beats)));
         }
     });
     Sse::new(feed).keep_alive(KeepAlive::default())

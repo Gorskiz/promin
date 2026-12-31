@@ -235,9 +235,6 @@ async function main() {
       if (uploads !== 1 || gpu.getError()) throw Error('HDMI panels failed to share the movie upload')
       for (let i=0; i<fastPanels.length; i++)
         if (Math.abs(fastPanels[i]-gradedPanels[i]) > 2) throw Error('Opaque panel pixel mismatch at '+i)
-      show(project,4000)
-      show(project,15000)
-      if (uploads !== 2) throw Error('Repeated movie frame was uploaded twice')
       project.surfaces = [project.surfaces[0]]
       show(project,16000)
       if (gpu.getError()) throw Error('Failed to release cached movie textures')

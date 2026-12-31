@@ -54,6 +54,10 @@ const url = process.env.PROMIN_TEST_URL
     await save()
     await page.goto(url + '?output=1&kiosk=1')
     await page.waitForSelector('#screen + div canvas')
+    await page.waitForFunction(() => {
+      const gl = document.querySelector('#screen').getContext('webgl')
+      return gl.drawingBufferWidth === 1024 && gl.drawingBufferHeight === 768
+    })
     await page.waitForFunction(() => window.capturedFrames >= 3)
     await upload('png', ['-frames:v','1','-c:v','png','-f','image2pipe'])
     await page.waitForFunction(() => document.querySelector('#screen + div img')?.naturalWidth === 1280)

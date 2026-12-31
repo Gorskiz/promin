@@ -82,7 +82,7 @@ fn devices(proc: &Path, sys: &Path) -> Vec<(String, String)> {
 async fn capture(
     doc: &Mutex<V>,
     usb: &Mutex<Input>,
-    ready: &tokio::sync::Notify,
+    ready: &tokio::sync::watch::Sender<u64>,
     command: &mut Command,
     device: &str,
 ) -> io::Result<()> {
@@ -117,7 +117,7 @@ async fn capture(
         // Wake the projection on each detected beat. Ordinary updates stay
         // paced so camera masks aren't sent at the full USB sample rate.
         if reading.beat_at == t {
-            ready.notify_waiters();
+            ready.send_replace(t);
         }
     }
     Ok(())
@@ -172,7 +172,7 @@ mod tests {
     async fn capture_stream_eof_reconnect_and_disable() {
         let room = Mutex::new(json!({"audio":{}}));
         let usb = Mutex::new(Input::default());
-        let ready = tokio::sync::Notify::new();
+        let ready = tokio::sync::watch::channel(0).0;
         for id in ["first", "second"] {
             let mut command = Command::new("head");
             command.args(["-c", "4800", "/dev/zero"]);
