@@ -3,6 +3,7 @@ import { CELEBRATION_MS, newYearProject, drawMidnight } from './countdown.js'
 import { reactiveLayer, WallPulse } from './beat.js'
 import { drawMarkers, mapPoint } from './geometry.js'
 import { drawInteraction } from './interaction.js'
+import { flowNames, flowKey, flowAudio, flowScore, flowShader, silhouettes } from './flow.js'
 import { createRack, rackSteps, sceneMixer } from './fx.js'
 
 export const W = 1280,
@@ -26,6 +27,7 @@ export const effects = [
   'Grid',
   'Countdown',
   'Interactive',
+  ...flowNames,
 ]
 export function warp(q) {
   const [[x, y], [a, b], [c, d], [e, f]] = q
@@ -75,7 +77,37 @@ export function defaults() {
     })),
   }
 }
+// One shared context for library thumbnails and the shaped-mask fallback.
+let preview
+function flowPreview(c, source, t, audio) {
+  if (!preview) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 480
+    canvas.height = 270
+    const gl = canvas.getContext('webgl', { antialias: false, alpha: false })
+    if (!gl) return
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    preview = { gl, programs: new Map() }
+  }
+  const { gl, programs } = preview
+  if (!programs.has(source)) {
+    const pg = program(gl, 'attribute vec2 p; varying vec2 uv; void main(){uv=.5+p*vec2(.5,-.5);gl_Position=vec4(p,0.,1.);}',
+      'precision mediump float; varying vec2 uv;' + flowShader(source) +
+      'void main(){gl_FragColor=vec4(flow(uv),1.);}', ['p'])
+    programs.set(source, { pg, score: gl.getUniformLocation(pg,'score') })
+  }
+  const { pg, score } = programs.get(source)
+  gl.useProgram(pg)
+  gl.uniform4fv(score, flowScore(t, audio))
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  c.drawImage(gl.canvas, 0, 0, W, H)
+}
+
 export function pattern(c, b, t, beat, now, name, receiver, energy = 0) {
+  if (flowNames.includes(b.source)) return flowPreview(c, b.source, t, [energy,energy*.6,.35])
   const color = b.color || '#82b0ff'
   c.fillStyle = '#04060c'
   c.fillRect(0, 0, W, H)
@@ -371,9 +403,9 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   const gl = canvas.getContext('webgl', {
     alpha: false,
     depth: false,
-    desynchronized: receiver,
+    desynchronized: receiver || hdmi,
     preserveDrawingBuffer: !receiver && !hdmi,
-    antialias: !receiver,
+    antialias: !receiver && !hdmi,
   })
   if (!gl) throw Error('WebGL unavailable. Enable hardware acceleration.')
   // Compute one continuous wave in output coordinates before perspective
@@ -411,7 +443,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
    pulseColor=stripe(hit0,x)+stripe(hit1,x)+stripe(hit2,x);
    #endif
  }`
-  const fragment =
+  const fragment = (name) =>
     `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
  uniform bool multiply;
  varying mediump vec2 sampleAt;
@@ -460,9 +492,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
                 *smoothstep(0.,.012,age)*fade,0.,1.);
  }
  #endif
+ ${name ? flowShader(name) : ''}
  void main(){
    vec2 uv=sampleAt*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
+   #ifdef FLOW
+   vec4 c=vec4(flow(uv),1.);
+   #else
    vec4 c=texture2D(img,uv*tile.xy+tile.zw);
    #ifdef WALL_PULSE
    #ifdef DETAILS
@@ -478,6 +514,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
    #else
    if(traceTime>=0.) c.rgb=traceLight(vec2(uv.x,1.-uv.y),c.rgb);
    #endif
+   #endif
+   #ifdef NEUTRAL
+   gl_FragColor=c;
+   #else
    // Lift midtones without brightening the near-black pattern background.
    // Scale all channels together so highlights retain their hue.
    float peak=max(c.r,max(c.g,c.b));
@@ -496,16 +536,19 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
      a*=edgeGamma==1.?fade:pow(fade,edgeGamma);
    }
    gl_FragColor=vec4(multiply?c.rgb*a:c.rgb,a);
+   #endif
  }`
-  function compileMesh(prefix) {
-    const programId = program(gl, prefix + vertex, prefix + fragment, ['p', 'uv', 'nextPose'])
+  function compileMesh(prefix, name) {
+    const programId = program(gl, prefix + vertex, prefix + fragment(name), ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
     for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
-                        'correction','edgeGamma','multiply','hit0','hit1','hit2'])
+                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score'])
       locations[name] = gl.getUniformLocation(programId, name)
     return locations
   }
   const normal = compileMesh('')
+  const flows = new Map(), listen = flowAudio()
+  let audio, uploadMask
   let linkedMesh, detailEnabled = false
   try {
     linkedMesh = compileMesh('#define WALL_PULSE 1\n#define DETAILS 1\n')
@@ -871,6 +914,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (s.blank || s.bendX || s.bendY || s.mesh || s.curves || s.mask?.length || s.correction ||
         s.left || s.top || s.right || s.bottom || (s.shape && s.shape !== 'Quad')) return false
     const { layer: b, level } = reactiveLayer(scene.layers[s.id], clock, inputLevel)
+    if (flowKey(b, p)) return false
     if (b.span || b.contour || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
     const procedural = isPattern(b.source)
     if (!procedural && b.react && level) return false
@@ -954,6 +998,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
     }
     if (b.source === 'Interactive') drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
+    else if (flowNames.includes(b.source)) flowPreview(ctx, b.source, t, b.react ? audio : [0,0,0])
     else if (isPattern(b.source)) {
       const beats =
         b.react && clock.tempo ? ((time - clock.beatAt) * clock.tempo) / 60000 : (t * p.bpm) / 60
@@ -1048,6 +1093,31 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const live = !takeover && !p.black && !p.grid
     const mix = mixer(live ? p : null, time, clock)
     const steps = live && (p.fx?.length || p.pad) ? rackSteps(p, clock) : null
+    audio = listen(time, clock, inputLevel)
+    let directFade = false
+    if (hdmi) {
+      // On a single opaque quad, blending the second pass directly over the
+      // first is equivalent to crossfading two separate offscreen buffers.
+      const s = p.surfaces[0]
+      const opaque = ({scene}) => {
+        const b = scene.layers[s.id]
+        return b && flowKey(b,p) && (b.opacity ?? 1) === 1 &&
+          (!b.blend || b.blend === 'Normal') && !b.routes?.length
+      }
+      directFade = mix?.type === 'crossfade' && !steps?.length && p.surfaces.length === 1 &&
+        plainQuad(s) && !s.blank && !s.left && !s.right && !s.top && !s.bottom &&
+        (p.intensity ?? 1) >= 1 && opaque(mix.from) && opaque(mix.to)
+      // The kiosk scales the entire normalized mesh. Budget for two live
+      // shaders plus the compositor during a transition on the Mali GPU.
+      const hasFlow = scene => Object.values(scene.layers).some(b => flowKey(b,p))
+      const fast = live && (mix ? hasFlow(mix.from.scene) || hasFlow(mix.to.scene)
+        : hasFlow(p.scenes[p.active]))
+      const width = !fast ? W : (mix && !directFade) || steps?.length ? 352 : 512
+      if (canvas.width !== width) {
+        canvas.width = width
+        canvas.height = width * H / W
+      }
+    }
     if (setBounds) viewport = setBounds(live && !mix && !steps?.length ? p : null, output)
     const history = pulse.sample(time, clock, inputLevel)
     waves.fill(0)
@@ -1067,7 +1137,12 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     }
     if (!projected && !p.black) prepare(p.surfaces, !!(p.scenes[p.active].wallPulse || mix?.to.scene.wallPulse || mix?.from.scene.wallPulse))
     let slot = 0
-    if (mix || steps?.length) {
+    if (directFade) {
+      drawScene(p, mix.from.scene, mix.from.start, null, time, output, inputLevel,
+        editing, clock, used, false, 0)
+      drawScene(p, mix.to.scene, mix.to.start, null, time, output, inputLevel,
+        editing, clock, used, false, 1, mix.amount)
+    } else if (mix || steps?.length) {
       if (!rack) {
         rack = createRack(gl, texture, program)
         restoreMesh()
@@ -1127,7 +1202,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     return playing
   }
 
-  function drawScene(p, scene, start, fb, time, output, inputLevel, editing, clock, used, takeover, deck) {
+  function drawScene(p, scene, start, fb, time, output, inputLevel, editing, clock, used, takeover, deck, fade) {
     ready = true
     let sharedFrame = false
     const elapsed = Math.max(0, (time - start) / 1000)
@@ -1138,12 +1213,11 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       generated = generator(p, scene, output, elapsed)
       if (generated?.size) restoreMesh()
     }
-    const uniforms = scene.wallPulse ? linkedMesh : normal
-    if (pg !== uniforms.pg) {
-      pg = uniforms.pg
+    const base = scene.wallPulse ? linkedMesh : normal
+    if (pg !== base.pg) {
+      pg = base.pg
       restoreMesh()
     }
-    const {picture, traceTime, crop, tile, bass, opacity, edges, correction, edgeGamma, multiply} = uniforms
     if (fb) gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
     if (viewport) gl.viewport(...viewport)
     else gl.viewport(0, 0, canvas.width, canvas.height)
@@ -1151,10 +1225,9 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (scene.wallPulse && pulseEnabled) for (let i = 0; i < 3; i++)
       gl.uniform3f(hits[i], waves[i*3], waves[i*3+1], waves[i*3+2])
     gl.clearColor(0, 0, 0, fb ? 0 : 1)
-    gl.clear(gl.COLOR_BUFFER_BIT)
+    if (fade === undefined) gl.clear(gl.COLOR_BUFFER_BIT)
     // Keep the original 0–100% fade separate from the RGB boost above 100%.
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
-    gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
     let slot = deck * 12
     let blending = true
     if (!p.black)
@@ -1166,6 +1239,22 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         if (!raw) continue
         if (receiver && raw.source === 'Studio feed') raw = { source: 'Grid' }
         const { layer: b, level } = reactiveLayer(raw, clock, inputLevel)
+        const key = plainQuad(s) && flowKey(b, p)
+        const ungraded = key && brightness === 1 && (p.saturation ?? 1) === 1 &&
+          !s.correction && !s.left && !s.right && !s.top && !s.bottom &&
+          (b.opacity ?? 1) === 1 && (!b.blend || b.blend === 'Normal')
+        const variant = ungraded ? key + ':neutral' : key
+        if (key && !flows.has(variant)) {
+          const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '')
+          flows.set(variant, compileMesh(flags, key))
+        }
+        const uniforms = key ? flows.get(variant) : base
+        if (pg !== uniforms.pg) {
+          pg = uniforms.pg
+          restoreMesh()
+        }
+        const {picture, traceTime, crop, tile, bass, opacity, edges, correction, edgeGamma, multiply} = uniforms
+        gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
         const shared = takeover && !blank && plainQuad(s)
         gl.uniform1i(uniforms.wallSpace, b.span && plainQuad(s) ? 1 : 0)
         const t = elapsed * (b.speed ?? 1)
@@ -1179,7 +1268,14 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         gl.uniform1f(traceTime, -1)
         gl.uniform4f(crop, 1, 1, 0, 0)
         gl.uniform4f(tile, 1, 1, 0, 0)
-        if (
+        if (key) {
+          if (b.source === 'Interactive') {
+            uploadMask ??= silhouettes(gl, texture())
+            uploadMask(time, clock.motion)
+          }
+          gl.uniform4fv(uniforms.score, flowScore(t, b.react ? audio : [0,0,0]))
+          needsBlend = !ungraded || fade !== undefined
+        } else if (
           !isPattern(b.source) &&
           plainQuad(s)
         ) {
@@ -1297,7 +1393,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         gl.uniform1f(
           opacity,
           (b.opacity ?? 1) *
-            (b.react && !reactiveMedia && b.source !== 'Interactive' && !festive.includes(b.source) && !nyeNames.includes(b.source) && !b.target ? 0.25 + 0.75 * level : 1) *
+            (b.react && !reactiveMedia && b.source !== 'Interactive' && !flowNames.includes(b.source) && !festive.includes(b.source) && !nyeNames.includes(b.source) && !b.target ? 0.25 + 0.75 * level : 1) *
           (blank ? 1 : Math.min(1, brightness)),
         )
         gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)
@@ -1323,7 +1419,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         }
         const src = b.blend === 'Multiply' ? gl.DST_COLOR : gl.SRC_ALPHA
         const dst = b.blend === 'Add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA
-        if (fb) gl.blendFuncSeparate(src, dst, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        if (fade !== undefined) {
+          gl.blendColor(0, 0, 0, fade)
+          gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA)
+        } else if (fb) gl.blendFuncSeparate(src, dst, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         else gl.blendFunc(src, dst)
         if (motion) {
           drawMotion ??= movingMesh(gl, mesh)

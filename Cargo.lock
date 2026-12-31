@@ -381,6 +381,7 @@ dependencies = [
  "getrandom",
  "http-body-util",
  "if-addrs",
+ "libc",
  "qrcode",
  "rosc",
  "serde_json",

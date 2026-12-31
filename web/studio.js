@@ -12,6 +12,7 @@ import { healthTools, healthFrame, inspectImport } from './health.js'
 import { nyeNames } from './nye.js'
 import { nextHalifaxMidnight } from './countdown.js'
 import { renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
+import { flowNames } from './flow.js'
 import { microphone } from './beat.js'
 import { setupWifi, secureController } from './wifi.js'
 const $ = (id) => document.getElementById(id),
@@ -597,7 +598,7 @@ function dateField(label, obj, key) {
 }
 function assignSource(b, file, cameraMode) {
   const asset = p.assets.find((a) => a.file === file)
-  b.react = !!cameraMode || (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
+  b.react = !!cameraMode || flowNames.includes(file) || (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
   b.source = file
   if (cameraMode) {
     b.cameraMode = cameraMode
@@ -635,7 +636,7 @@ function cameraSample(t) {
 function browse() {
   dialog('Choose a source')
   const sources = effects.map((file) => ({
-    file, name: file, group: nyeNames.includes(file) ? 'New Year' : festive.includes(file) ? 'Christmas' :
+    file, name: file, group: flowNames.includes(file) ? 'Imports' : nyeNames.includes(file) ? 'New Year' : festive.includes(file) ? 'Christmas' :
       ['Solid', 'Grid', 'Countdown'].includes(file) ? 'Tools' : 'Patterns',
   })).concat(p.assets)
   const search = el('input', content)
@@ -682,7 +683,7 @@ function browse() {
           live?.length ? level : .5 + .5 * Math.sin(t * 6), true, canvas.dataset.cameraMode)
       } else {
         pattern(c, { source: canvas.dataset.source, color: layer().color, until: 83000 },
-          t, (t * 2) % 1, 0, 'Grid', true)
+          t, (t * 2) % 1, 0, 'Grid', true, flowNames.includes(canvas.dataset.source) ? .5+.45*Math.sin(t*6) : 0)
       }
       c.restore()
     }
@@ -720,6 +721,7 @@ function browse() {
     }
     el('span', item, a.name)
     if (cameraMode) el('small', item, 'Live camera')
+    if (flowNames.includes(a.file)) el('small', item, 'Audio reactive')
   }
   function refresh() {
     observer.disconnect()
@@ -729,7 +731,7 @@ function browse() {
     for (const name of groups) {
       if (group.value && name !== group.value) continue
       const matches = sources.filter(a => collection(a) === name &&
-        (a.name + ' ' + name).toLowerCase().includes(query))
+        (a.name + ' ' + name + (flowNames.includes(a.file) ? ' audio reactive bass usb mic party' : '')).toLowerCase().includes(query))
       const cameras = name === 'Imports' ? partyModes.filter(mode =>
         (mode.toLowerCase() + ' live webcam camera party interactive imports').includes(query)) : []
       if (!matches.length && !cameras.length) continue
@@ -971,6 +973,19 @@ function performTools() {
   p.intensity ??= 1
   p.saturation ??= 1
   deckTools(tools())
+  const missing = flowNames.filter(name =>
+    !p.scenes.some(scene => Object.values(scene.layers).some(b => b?.source === name)))
+  if (missing.length) button(side, 'Add bass scenes', () => {
+    if (p.scenes.length + missing.length > 128) return say('Not enough room for bass scenes.')
+    change(() => {
+      for (const source of missing) {
+        const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
+          source, color: '#ffffff', react: true, span: p.surfaces.length > 1,
+        }]))
+        p.scenes.push({ name: source, layers })
+      }
+    })
+  })
   if (usbCamera) toolGroup('Party camera', partyTools)
   toolGroup('Spray can', sprayTools)
   toolGroup('Effects rack', fxTools)
