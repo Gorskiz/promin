@@ -1,4 +1,4 @@
-﻿// Run after cargo build. Simulate a USB connection in an isolated test room.
+// Run after cargo build. Simulate a USB connection in an isolated test room.
 // No microphone, projector or private controller credentials are needed.
 const { chromium } = require('playwright')
 const { spawn } = require('node:child_process')
@@ -76,10 +76,10 @@ async function test() {
     await page.locator('#create').click()
     await label('Waiting for device')
     const saved = () => page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved')
-    for (const mode of ['Signal weave', 'Phase echo']) {
+    for (const mode of ['Signal weave', 'Phase echo', 'Aqua prism', 'Velvet eclipse', 'Acid stencil', 'Chrome ghost', 'Dream relay']) {
       await page.locator('.sourcePicker').click()
       await page.getByLabel('Collection').selectOption('Imports')
-      assert.equal(await page.locator('.library canvas[data-camera-mode]').count(), 2)
+      assert.equal(await page.locator('.library canvas[data-camera-mode]').count(), 7)
       await page.getByLabel('Search media').fill(mode)
       await page.locator('.library button').click()
       await saved()

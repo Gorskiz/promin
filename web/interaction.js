@@ -1,7 +1,8 @@
 export const cols = 80,
   rows = 45
 export const modes = ['Particles', 'Ripple water', 'Dancer trails', 'Avoidance', 'Hand geometry']
-export const partyModes = ['Signal weave', 'Phase echo']
+export const partyModes = ['Signal weave', 'Phase echo',
+  'Aqua prism', 'Velvet eclipse', 'Acid stencil', 'Chrome ghost', 'Dream relay']
 modes.push(...partyModes)
 
 const history = new WeakMap()
@@ -287,6 +288,28 @@ export function drawInteraction(c, p, time, clock, level = 0, reactive = true, m
   const bass = reactive ? Math.min(1, Math.max(level, bands?.kick || 0, bands?.bass || 0)) : 0
   const high = Math.max(bands?.hat || 0, bands?.high || 0)
   switch (mode) {
+    case 'Aqua prism':
+    case 'Velvet eclipse':
+    case 'Acid stencil':
+    case 'Chrome ghost':
+    case 'Dream relay': {
+      // Lightweight camera previews and fallback for non-quad surfaces.
+      const palette = ['#18e5ff', '#fe805a', '#bdff00', '#a8cafa', '#feb1ee']
+      const style = partyModes.indexOf(mode) - 2
+      c.fillStyle = palette[style]
+      for (let i=0; i<12; i++) {
+        const y = (i*64+time*.06)%768
+        c.fillRect(0, y, 1280, 2+5*bass)
+      }
+      for (const i of frames[0].cells) {
+        const x = xOf(i), y = yOf(i)
+        const shift = Math.sin(y*.021+time*.004)*(6+25*bass)
+        const size = 9+6*bass+high
+        if (style === 4) c.fillRect(x-90-shift, y, size, size)
+        c.fillRect(x+(style===0 ? shift : 0), y, size, style===3 ? size*.6 : size)
+      }
+      break
+    }
     case 'Signal weave':
       weave(c, frames[0], time, bass, high)
       break

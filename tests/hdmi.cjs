@@ -71,6 +71,22 @@ const url = process.env.PROMIN_TEST_URL
       const v = document.querySelector('#screen + div video')
       return v?.videoWidth === 1280 && v.getVideoPlaybackQuality().totalVideoFrames > 5 && !v.paused
     })
+    // A loud room must not kick a Tides loop out of the video compositor.
+    p.assets.at(-1).tides = true
+    layer.react = true
+    await save()
+    const video = page.locator('#screen + div video')
+    await video.waitFor()
+    const transform = await video.evaluate(el => el.style.transform)
+    const signal = await fetch(url + 'preview', { method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({level:.94, bands:{bass:.94,kick:.68,hat:.4}}) })
+    assert.ok(signal.ok)
+    await page.waitForFunction(before => {
+      const v = document.querySelector('#screen + div video')
+      return v && !v.paused && v.style.transform !== before &&
+        new DOMMatrix(v.style.transform).a > 1.04
+    }, transform)
     p.black = true
     await save()
     await page.waitForSelector('#screen', { state: 'visible' })

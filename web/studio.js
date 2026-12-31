@@ -11,7 +11,7 @@ import { controlTools, controlFrame } from './control.js'
 import { healthTools, healthFrame, inspectImport } from './health.js'
 import { nyeNames } from './nye.js'
 import { nextHalifaxMidnight } from './countdown.js'
-import { renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
+import { flowPreview, renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
 import { flowNames } from './flow.js'
 import { microphone } from './beat.js'
 import { setupWifi, secureController } from './wifi.js'
@@ -615,6 +615,10 @@ function assignSource(b, file, cameraMode) {
     b.speed = 1
   }
   if (asset) {
+    if (asset.tides) {
+      b.speed = 1
+      if (p.surfaces.length === 1) b.span = false
+    }
     b.fit = asset.portrait ? 'Stretch' : 'Contain'
     b.zoom = 1
     b.panX = b.panY = 0
@@ -679,8 +683,10 @@ function browse() {
       if (canvas.dataset.cameraMode) {
         const live = motion ?? clock.motion
         const sample = live?.length ? live : cameraSample(t)
-        drawInteraction(c, p, t * 1000, {motion: sample, bands: clock.bands},
-          live?.length ? level : .5 + .5 * Math.sin(t * 6), true, canvas.dataset.cameraMode)
+        const pulse = live?.length ? level : .5 + .5 * Math.sin(t * 6)
+        const mode = canvas.dataset.cameraMode
+        if (!flowPreview(c, mode, t, [pulse,pulse*.6,.35], t * 1000, sample))
+          drawInteraction(c, p, t * 1000, {motion: sample, bands: clock.bands}, pulse, true, mode)
       } else {
         pattern(c, { source: canvas.dataset.source, color: layer().color, until: 83000 },
           t, (t * 2) % 1, 0, 'Grid', true, flowNames.includes(canvas.dataset.source) ? .5+.45*Math.sin(t*6) : 0)
@@ -721,7 +727,7 @@ function browse() {
     }
     el('span', item, a.name)
     if (cameraMode) el('small', item, 'Live camera')
-    if (flowNames.includes(a.file)) el('small', item, 'Audio reactive')
+    if (flowNames.includes(a.file) || a.tides) el('small', item, 'Audio reactive')
   }
   function refresh() {
     observer.disconnect()
@@ -731,9 +737,9 @@ function browse() {
     for (const name of groups) {
       if (group.value && name !== group.value) continue
       const matches = sources.filter(a => collection(a) === name &&
-        (a.name + ' ' + name + (flowNames.includes(a.file) ? ' audio reactive bass usb mic party' : '')).toLowerCase().includes(query))
+        (a.name + ' ' + name + (flowNames.includes(a.file) || a.tides ? ' audio reactive bass usb mic party' : '')).toLowerCase().includes(query))
       const cameras = name === 'Imports' ? partyModes.filter(mode =>
-        (mode.toLowerCase() + ' live webcam camera party interactive imports').includes(query)) : []
+        (mode.toLowerCase() + ' live webcam camera party interactive imports audio reactive').includes(query)) : []
       if (!matches.length && !cameras.length) continue
       el('h3', results, name)
       const grid = el('div', results)

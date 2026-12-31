@@ -67,6 +67,8 @@ The New Year collection provides five procedural eight-second loops. The install
 
 ### Media and microphone
 
+[Render and install Tides](tools/tides/README.md) for 18 audio-reactive videos in Imports. Its five live webcam effects are built into Promin and work without the video pack.
+
 Open **Create** and choose **Browse library** for animated patterns and media thumbnails. Search by name or collection. Related titles such as Bayou and Bayou Tidal share a card when the collection includes a base title or uses a middle dot to separate variant names. Selecting a clip changes the current layer. Use **Apply across surfaces** to repeat it. The gallery accepts optional asset fields `group`, `poster` (a local JPG filename), `portrait` and `cast` (a smaller copy for Cast). Set `beats` to the number of beats in a seamless loop to enable tempo following. Keep the same duration in both copies. Personal media stays on the server and is separate from this repository.
 
 **Christmas** includes Candy Spiral, Frost Bloom and Santa Shuffle. All three run on an eight-second cycle at normal speed. Santa Shuffle uses the four frames of [FG-A's dancing Santa](https://www.fg-a.com/christmas2.htm) from [santa-dancing-1.gif](https://www.fg-a.com/christmas/santa-dancing-1.gif), packed locally for offline playback.
