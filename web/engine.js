@@ -77,9 +77,18 @@ export function defaults() {
     })),
   }
 }
+function makeTexture(gl) {
+  const tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+    gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  return tex
+}
+
 // One shared context for library thumbnails and the shaped-mask fallback.
 let preview
-function flowPreview(c, source, t, audio) {
+export function flowPreview(c, source, t, audio, time, motion) {
   if (!preview) {
     const canvas = document.createElement('canvas')
     canvas.width = 480
@@ -95,15 +104,20 @@ function flowPreview(c, source, t, audio) {
   const { gl, programs } = preview
   if (!programs.has(source)) {
     const pg = program(gl, 'attribute vec2 p; varying vec2 uv; void main(){uv=.5+p*vec2(.5,-.5);gl_Position=vec4(p,0.,1.);}',
-      'precision mediump float; varying vec2 uv;' + flowShader(source) +
+      'precision mediump float; varying vec2 uv; uniform sampler2D img;' + flowShader(source) +
       'void main(){gl_FragColor=vec4(flow(uv),1.);}', ['p'])
     programs.set(source, { pg, score: gl.getUniformLocation(pg,'score') })
   }
   const { pg, score } = programs.get(source)
   gl.useProgram(pg)
+  if (motion) {
+    preview.uploadMask ??= silhouettes(gl, makeTexture(gl))
+    preview.uploadMask(time, motion)
+  }
   gl.uniform4fv(score, flowScore(t, audio))
   gl.drawArrays(gl.TRIANGLES, 0, 3)
   c.drawImage(gl.canvas, 0, 0, W, H)
+  return true
 }
 
 export function pattern(c, b, t, beat, now, name, receiver, energy = 0) {
@@ -581,14 +595,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 20, offset)
   }
-  function texture() {
-    const tex = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
-      gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    return tex
-  }
+  const texture = () => makeTexture(gl)
   const generate = makePatterns?.(gl, texture)
   const mixer = sceneMixer()
   let alternate, rack, processing = false, ready, viewport
@@ -856,6 +863,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     }
     return el
   }
+  // Preserve the loop's timeline. Move the crop on bass, kick and hats
+  // even when a four-on-the-floor track holds the input near full scale.
+  function loopPulse(b, level, p) {
+    if (!b.react || b.routes?.length || !p.assets?.some(a => a.file === b.source && a.tides)) return level
+    const [low, hit, air] = audio
+    return .41*low + .68*hit + .15*air
+  }
   function fit(el, b, level) {
     const w = el.tile?.[2] || el.videoWidth || el.naturalWidth,
       h = el.tile?.[3] || el.videoHeight || el.naturalHeight
@@ -917,7 +931,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (flowKey(b, p)) return false
     if (b.span || b.contour || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
     const procedural = isPattern(b.source)
-    if (!procedural && b.react && level) return false
+    const loopVideo = !procedural && p.assets?.some(a => a.file === b.source && a.tides)
+    if (!procedural && b.react && level && !loopVideo) return false
     const t = Math.max(0, time - p.start) / 1000 * (b.speed ?? 1)
     const el = procedural ? buffer : playback(b, t, time, used, clock)
     if (!plane) {
@@ -965,10 +980,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       }
     } else if (el.videoWidth || el.naturalWidth) {
       releaseLoop()
-      const [x, y, width, height] = fit(el, b, level)
-      el.style.width = width + 'px'
-      el.style.height = height + 'px'
-      el.style.transform = 'translate(' + x + 'px,' + y + 'px)'
+      // Keep the decoded video on its compositor layer. Resizing its layout
+      // on every kick costs a full repaint on the K2B.
+      const [x, y, width, height] = fit(el, b, loopPulse(b, level, p))
+      el.style.transformOrigin = '0 0'
+      el.style.width = W + 'px'
+      el.style.height = H + 'px'
+      el.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + width/W + ',' + height/H + ')'
     }
     canvas.style.visibility = 'hidden'
     return true
@@ -997,8 +1015,11 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       ctx.scale(1 / (Math.max(...xs) - Math.min(...xs)), 1 / (Math.max(...ys) - Math.min(...ys)))
       ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
     }
-    if (b.source === 'Interactive') drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
-    else if (flowNames.includes(b.source)) flowPreview(ctx, b.source, t, b.react ? audio : [0,0,0])
+    const key = flowKey(b, p)
+    if (b.source === 'Interactive') {
+      if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || []))
+        drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
+    } else if (key) flowPreview(ctx, key, t, b.react ? audio : [0,0,0])
     else if (isPattern(b.source)) {
       const beats =
         b.react && clock.tempo ? ((time - clock.beatAt) * clock.tempo) / 60000 : (t * p.bpm) / 60
@@ -1295,7 +1316,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           if (el !== map) motion = null
           if (el === map) gl.uniform1f(traceTime, linked ? (pulseEnabled ? -2 : .3) : (t % 20) / 20)
           if (!el.tile && (!(el.videoWidth || el.naturalWidth) || el.readyState < 2)) continue
-          const [x, y, w, h] = fit(el, b, linked ? 0 : level)
+          const [x, y, w, h] = fit(el, b, linked ? 0 : loopPulse(b, level, p))
           if (linked) {
             details = detailsFor(scene,b,used)
             if (details) detailRect = [x,y,w,h]

@@ -204,7 +204,6 @@ mod tests {
 
     #[test]
     fn kicks_survive_a_loud_bass_floor() {
-        let mut analyzer = Analyzer::default();
         let loud = |gain: i16| {
             tone(100.)
                 .chunks_exact(2)
@@ -212,12 +211,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let (floor, peak) = (loud(13), loud(31));
-        for i in 0..250 {
-            let t = 10000 + i * MS;
-            let m = analyzer.sample(if i % 25 < 5 { &peak } else { &floor }, t, &V::Null);
-            if i > 125 && i % 25 == 0 {
-                assert_eq!(m.beat_at, t);
-                assert_eq!(m.tempo, 120);
+        // Quantize onsets to the USB read cadence, including fractional periods.
+        for bpm in [120_u64, 145, 160, 175, 185, 200] {
+            let mut analyzer = Analyzer::default();
+            let mut last = 0;
+            for i in 0..350 {
+                let t = 10000 + i * MS;
+                let phase = (i * MS * bpm) % 60000;
+                let m = analyzer.sample(if phase < 80 * bpm { &peak } else { &floor }, t, &V::Null);
+                if phase < MS * bpm {
+                    last = t;
+                }
+                if i > 150 {
+                    assert_eq!(m.beat_at, last, "missed or extra kick at {bpm} BPM");
+                    assert!(m.tempo.abs_diff(bpm) <= 3, "{} vs {bpm}", m.tempo);
+                }
             }
         }
     }

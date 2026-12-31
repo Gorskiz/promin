@@ -69,6 +69,43 @@ const scores = {
 export const flowNames = Object.keys(scores)
 
 const camera = {
+  'Aqua prism': `
+    float surf=.06*sin(7.*p.x+t*2.)+.04*cos(11.*p.y-t);
+    vec2 bend=vec2(surf*(.2+low),0.);
+    vec3 body=texture2D(img,uv+bend).rgb;
+    float pool=sin(9.*p.y+surf*26.+t+body.r*3.);
+    vec3 caustic=vec3(.2,.92,1.)*beam(5.*pool);
+    return vec3(.02,.13,.37)+caustic*(.38+.62*hit)+vec3(.12,.83,.62)*body.r+
+      vec3(.41,.24,.93)*abs(body.g-body.r)*(.67+air); `,
+  'Velvet eclipse': `
+    vec3 body=texture2D(img,uv).rgb;
+    float d=length(p)-.6-.14*low-.12*hit-.047*sin(6.*p.x+t);
+    float aura=beam(5.*d)+.52*beam(28.*d);
+    vec3 sunset=mix(vec3(.31,.05,.57),vec3(1.,.37,.1),smoothstep(-.9,.8,p.y));
+    vec3 sky=sunset*(.24+aura+(.4+.42*hit)*step(d,0.));
+    return mix(sky,vec3(.06,.01,.14),body.r)+vec3(.99,.54,.27)*abs(body.g-body.r)*(.68+air); `,
+  'Acid stencil': `
+    float body=texture2D(img,uv).r;
+    vec2 cell=fract(uv*vec2(80.,45.))-.5;
+    float ink=1.-smoothstep(.29,.46,length(cell)+.12-.23*hit);
+    float sweep=.5+.5*sin(7.*p.x+5.*p.y-t*4.+sin(7.*p.y+t)*low);
+    vec3 acid=mix(vec3(.15,1.,.38),vec3(.95,1.,.02),sweep);
+    return acid*(ink*(.14+.43*sweep+body*.6)+body*(.46+.34*air)); `,
+  'Chrome ghost': `
+    vec3 body=texture2D(img,uv).rgb;
+    float y=5.*p.y+2.*sin(p.x*3.+t)+low*cos(6.*p.x-t*2.)+body.r*3.;
+    float strip=beam(5.*sin(y));
+    vec3 foil=mix(vec3(.03,.04,.19),vec3(.72,.88,1.),.5+.5*cos(y));
+    return (foil+strip*(.8+air))*(.24+body.r*.72+.35*hit)+vec3(.66,.05,.85)*body.b; `,
+  'Dream relay': `
+    float shift=.08+.07*low+.06*hit;
+    vec3 ghost=vec3(texture2D(img,uv+vec2(shift,0.)).b,texture2D(img,uv).r,
+      texture2D(img,uv-vec2(shift,0.)).g);
+    float gate=length(vec2(p.x,min(0.,p.y+.19)));
+    float arch=beam(5.*sin(8.*gate-t*2.+low));
+    vec3 blush=mix(vec3(.15,.04,.44),vec3(.97,.48,.59),.5+.5*p.y);
+    return blush*(.32+arch*(.46+.51*hit))+vec3(.89,.42,.17)*ghost.r+
+      vec3(.21,.84,1.)*ghost.b+vec3(.84,.75,.93)*ghost.g*(.74+.31*air); `,
   'Signal weave': `
     float body=texture2D(img,uv).r;
     float y=uv.y*45.+body*(2.2+low*3.)+.12*sin(9.*p.x-t*3.);
@@ -121,7 +158,13 @@ export function flowAudio() {
     low += (input - low) * (1 - Math.exp(-ms / (input > low ? 48 : 210)))
     air += (Math.max(b.hat || 0, b.high || 0) - air) * (1 - Math.exp(-ms / 90))
     hit = Math.min(1, Math.max(hit * Math.exp(-ms / 145), (b.kick || 0)*2, (input-floor)*3))
-    return [low, hit, air]
+    // Leave room for a fresh onset even when the analyzer's kick envelope
+    // is still high from the last beat. At 200 BPM the gap is only 300 ms.
+    const age = time - clock.beatAt
+    const accent = clock.beatAt && age >= 0 && age < 600
+      ? Math.max(.48*hit, Math.exp(-age / 87))
+      : hit
+    return [low, accent, air]
   }
 }
 

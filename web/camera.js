@@ -288,7 +288,7 @@ export function boardControls({ usbCamera, boardCamera, button, row, side, el, p
 export function partyTools(api) {
   const { p, side, el, button, change, say } = api
   boardControls(api)
-  el('p', side, 'Signal weave bends lines around dancers. Phase echo splits their silhouettes on the bass.')
+  el('p', side, 'Try Aqua prism for rippling silhouettes, Acid stencil for a dot grid or Dream relay for pastel trails.')
   const missing = partyModes.filter(mode =>
     !p.scenes.some(scene => Object.values(scene.layers).some(b => b?.source === 'Interactive' && b.cameraMode === mode)))
   if (missing.length) {
