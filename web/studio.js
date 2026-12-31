@@ -2,7 +2,7 @@ import { audioTools, layerAudioTools, updateAudio } from './audio-tools.js'
 import { mapTools as advancedMapping } from './map-tools.js'
 import { mappedWarp } from './geometry.js'
 import { paintLayer, sprayTools } from './spray.js'
-import { cameraTools, readMotion } from './camera.js'
+import { cameraTools, partyTools, readMotion, stopPhoneCamera } from './camera.js'
 import { deckTools, deckFrame, stopAutoVJ } from './decks.js'
 import { fxTools } from './fx-tools.js'
 import { timelineTools } from './timeline.js'
@@ -71,6 +71,7 @@ const scene = () => p.scenes[p.active],
 function tools() {
   return {
     p, side, el, button, row, field, toggle, change, scene, layer, surface, now, say,
+    usbCamera, boardCamera,
     dialog, content, panel, request, invalidate, ui, queue, go, stage, media, view, cast,
     stopAutoVJ, getClock: () => ({ ...clock, level, motion: motion ?? clock.motion }),
     previewLive: () => { pendingPreview = true },
@@ -180,18 +181,28 @@ function restore(from, to) {
   queue()
 }
 let linkClock
-let usbMic, usbStream
-function updateUsb(next) {
-  if (usbMic?.state === next?.state && usbMic?.device === next?.device) return
+let usbMic, usbStream, usbCamera, boardMotion
+async function boardCamera(enabled) {
+  try {
+    updateUsb(usbMic, await request('usb-camera', enabled))
+  } catch (e) { say(e.message) }
+}
+function updateUsb(next, camera) {
+  if (usbMic?.state === next?.state && usbMic?.device === next?.device && usbCamera === camera) return
   usbMic = next
-  if (next?.state === 'listening') {
-    if (audio) stopMic()
+  usbCamera = camera
+  if (camera && camera !== 'off') stopPhoneCamera()
+  if (camera !== 'tracking') boardMotion = []
+  if (next?.state === 'listening' && audio) stopMic()
+  if (next?.state === 'listening' || (camera && camera !== 'off')) {
     if (!usbStream) {
       usbStream = new EventSource('monitor?output=' + view)
       usbStream.onmessage = event => {
         if (usbStream !== event.target) return
         const data = JSON.parse(event.data)
         signalsAt = performance.now()
+        boardMotion = data.motion
+        if (audio) return
         clock = { tempo: data.tempo, beatAt: data.beatAt, bands: data.bands, motion: data.motion }
         level = data.level
       }
@@ -201,7 +212,7 @@ function updateUsb(next) {
     usbStream = null
     signalsAt = -Infinity
   }
-  if (p && $('micControls')) ui()
+  if (p) ui()
 }
 let polling = false,
   clock = {},
@@ -243,7 +254,7 @@ async function poll() {
       $('deploy').title = live ? live.name + ' · ' + live.state : 'Projection output'
     }
     media = s.media
-    if (!output) updateUsb(s.usbMic)
+    if (!output) updateUsb(s.usbMic, s.usbCamera)
     linkClock = s.linked ? {tempo:s.tempo, beatAt:s.beatAt, seen:performance.now()} : null
     if (!audio && ((!output && !usbStream) || performance.now() - signalsAt > 600)) {
       level = s.level || 0
@@ -341,7 +352,7 @@ function frame(time) {
     }
     level = clock.level
   }
-  if (mic || usbStream) {
+  if (mic || usbMic?.state === 'listening') {
     if ($('bass')) {
       $('bass').value = level
       const label = clock.tempo ? 'Use ' + clock.tempo + ' BPM' : 'Listening\u2026'
@@ -349,12 +360,13 @@ function frame(time) {
       $('match').disabled = !clock.tempo
     }
   }
-  if ((output || usbStream) && time - signalsAt > 600) {
+  if (!mic && (output || usbStream) && time - signalsAt > 600) {
     clock = {}
     level = 0
   }
   if (!output) {
-    motion = readMotion()
+    motion = usbCamera && usbCamera !== 'off' ? null : readMotion()
+    if (usbCamera && usbCamera !== 'off') clock.motion = time - signalsAt < 600 ? boardMotion : []
     const api = tools()
     updateAudio(clock)
     controlFrame(api)
@@ -754,7 +766,7 @@ async function startMic() {
   starting = true
   try {
     audio = await microphone()
-    if (usbStream) return stopMic()
+    if (usbMic?.state === 'listening') return stopMic()
     audio.stream.getAudioTracks()[0].onended = stopMic
     ui()
   } catch (e) {
@@ -779,13 +791,14 @@ function micTools() {
   }
   const controls = row(side)
   controls.id = 'micControls'
-  if (!usbStream) button(
+  const listening = usbMic?.state === 'listening'
+  if (!listening) button(
     controls,
     audio ? 'Stop microphone' : usbMic ? 'Start phone microphone' : 'Start microphone',
     audio ? stopMic : startMic,
     !!audio,
   )
-  if (audio || usbStream) {
+  if (audio || listening) {
     const meter = el('meter', controls)
     meter.id = 'bass'
     meter.setAttribute('aria-label', 'Bass level')
@@ -801,7 +814,7 @@ function micTools() {
   el(
     'p',
     side,
-    usbStream ? 'The board listens even when this page closes. Only audio levels and timing are shared.'
+    listening ? 'The board listens even when this page closes. Only audio levels and timing are shared.'
     : audio
       ? 'Keep this page open. Reactive layers follow the mic. Tap the tempo to save it for playback.'
       : 'Only numeric audio levels and timing are shared. No audio is sent or saved.',
@@ -926,6 +939,7 @@ function performTools() {
   p.intensity ??= 1
   p.saturation ??= 1
   deckTools(tools())
+  if (usbCamera) toolGroup('Party camera', partyTools)
   toolGroup('Spray can', sprayTools)
   toolGroup('Effects rack', fxTools)
   toolGroup('Audio analyzer', audioTools)
@@ -1017,6 +1031,11 @@ function performTools() {
 }
 function ui() {
   if (output) return
+  $('boardCameraStop')?.remove()
+  if (usbCamera && usbCamera !== 'off') {
+    const foot = document.querySelector('#stage .foot')
+    if (foot) button(foot, 'Board camera on · Stop', () => boardCamera(false), true).id = 'boardCameraStop'
+  }
   side.replaceChildren()
   list.replaceChildren()
   $('room').textContent = p.name

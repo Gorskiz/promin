@@ -183,7 +183,7 @@ async function pixelsTest(packets) {
     const page = await browser.newPage()
     const result = await page.evaluate(
       async ({ renderer, packets }) => {
-        const { drawInteraction, modes } = await import(renderer)
+        const { drawInteraction, modes, partyModes } = await import(renderer)
         const canvas = document.createElement('canvas')
         canvas.width = 1280
         canvas.height = 720
@@ -191,9 +191,9 @@ async function pixelsTest(packets) {
         const { first, still, moved, gone, hand } = packets
         const results = []
         for (const mode of modes) {
-          function render(motion, time) {
+          function render(motion, time, bands, reactive = true) {
             c.clearRect(0, 0, 1280, 720)
-            drawInteraction(c, { interaction: { mode } }, time, { motion })
+            drawInteraction(c, {}, time, { motion, bands }, 0, reactive, mode)
             const rgba = c.getImageData(0, 0, 1280, 720).data
             let lit = 0,
               sum = 0
@@ -213,13 +213,21 @@ async function pixelsTest(packets) {
           render([], 1200)
           const quiet = render(still, 1000)
           const bad = render([1, 2], 1300)
-          results.push({ mode, a, repeat, b, cleared, stale, blank, quiet, bad })
+          const loud = { kick: 1, hat: .8 }
+          const pump = render(first, 1000, loud)
+          const muted = render(first, 1000, loud, false)
+          results.push({ mode, a, repeat, b, cleared, stale, blank, quiet, bad,
+            party: partyModes.includes(mode), pump, muted })
         }
         return results
       },
       { renderer, packets },
     )
-    for (const { mode, a, repeat, b, cleared, stale, blank, quiet, bad } of result) {
+    for (const { mode, a, repeat, b, cleared, stale, blank, quiet, bad, party, pump, muted } of result) {
+      if (party) {
+        assert.notEqual(pump.sum, a.sum, mode)
+        assert.deepEqual(muted, a, mode)
+      }
       assert(a.lit > 100, mode)
       assert.deepEqual(a, repeat, mode)
       assert.notEqual(b.sum, a.sum, mode)

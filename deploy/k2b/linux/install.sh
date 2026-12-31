@@ -49,4 +49,5 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --now promin-setup
+apt-get install -y --no-install-recommends alsa-utils
 apt-get install -y --no-install-recommends xserver-xorg-core xserver-xorg-input-libinput x11-xserver-utils xauth xinit chromium chromium-sandbox libgl1-mesa-dri fonts-dejavu-core ffmpeg

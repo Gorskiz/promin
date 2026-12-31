@@ -1,6 +1,8 @@
 export const cols = 80,
   rows = 45
 export const modes = ['Particles', 'Ripple water', 'Dancer trails', 'Avoidance', 'Hand geometry']
+export const partyModes = ['Signal weave', 'Phase echo']
+modes.push(...partyModes)
 
 const history = new WeakMap()
 const tau = Math.PI * 2
@@ -180,7 +182,70 @@ function geometry(c, frame, time) {
   }
 }
 
-export function drawInteraction(c, p, time, clock) {
+// Smooth the low-res mask along each scan line. Draw back to front so raised
+// ridges hide the lines behind them, like a stacked oscilloscope trace.
+function weave(c, frame, time, bass, high) {
+  c.globalCompositeOperation = 'source-over'
+  c.fillStyle = '#020408'
+  const beam = (time / 48) % (rows + 8) - 4
+  const depth = 35 + bass * 54
+  const line = new Float32Array(cols + 4)
+  for (let y = 0; y < rows; ++y) {
+    const z = y * cols
+    for (let x = 0; x < cols; x++) {
+      const i = z + x
+      line[x+2] = frame.body[i] * .6 + (frame.body[i-cols] || 0) * .2 + (frame.body[i+cols] || 0) * .2
+    }
+    const light = Math.max(0, 1 - Math.abs(beam - y) / 3)
+    c.beginPath()
+    c.moveTo(-8, px(y))
+    let last = px(y)
+    for (let x = 0; x < cols; ++x) {
+      const h = (line[x] + 4*line[x+1] + 6*line[x+2] + 4*line[x+3] + line[x+4]) / 16
+      const wave = Math.sin(x * .22 + y * .38 - time / 300)
+      const next = px(y) - h * (depth + 14 * wave) + (2 + bass * 6) * wave
+      c.quadraticCurveTo(px(x)-16, last, px(x)-8, (last+next)/2)
+      last = next
+    }
+    c.lineTo(1290, last)
+    c.lineWidth = 4.8 + 4 * light + high * 3
+    c.strokeStyle = light > .6 ? '#eaffef' : `hsl(${154 + y * 1.3},95%,${46 + light*30 + bass*13}%)`
+    c.stroke()
+    // Cover only the overlapping band instead of repainting the entire frame.
+    c.lineTo(1290, px(y) + 10)
+    c.lineTo(-10, px(y) + 10)
+    c.fill()
+  }
+}
+
+// Three exposures at different times. The punch of the kick separates the
+// channels, while a dancer's own motion controls the length of the afterimage.
+function echo(c, frames, time, bass, high) {
+  const spread = 9 + bass * 75
+  const delay = ms => frames.find(f => time - f.time >= ms) || frames.at(-1)
+  for (const [f, dx, color] of [
+    [delay(360), -spread, '#fb2039'], [delay(155), spread, '#006aff'], [frames[0], 0, '#46f5c8'],
+  ]) {
+    c.fillStyle = color
+    c.beginPath()
+    for (let j = 0; j < f.cells.length; j++) {
+      const i = f.cells[j], y = yOf(i)
+      while (f.cells[j+1] === f.cells[j]+1 && f.cells[j+1] % cols) j++
+      const offset = dx * (1 + .18 * Math.sin(time / 240 + y / 60))
+      c.rect(xOf(i) - 8 + offset, y - 7, 16 * (f.cells[j]-i+1), 11 + 4*high)
+    }
+    c.fill()
+  }
+  // A thin moving timing strip keeps the frame alive between dancers.
+  c.fillStyle = '#e1fff3'
+  for (let i = 0; i < cols; ++i) {
+    const h = 2 + (6 + bass * 38) * (.5 + .5 * Math.cos(i * .35 - time / 190))
+    c.fillRect(px(i), 702 - h, i % 5 ? 2 : 5, h)
+    c.fillRect(px(i), 18, i % 5 ? 2 : 5, h)
+  }
+}
+
+export function drawInteraction(c, p, time, clock, level = 0, reactive = true, mode = p.interaction?.mode) {
   const data = clock?.motion
   if (
     !Array.isArray(data) ||
@@ -192,7 +257,6 @@ export function drawInteraction(c, p, time, clock) {
     history.delete(c)
     return
   }
-  const mode = p.interaction?.mode
   let frames = history.get(c)
   // A disconnected receiver can continue drawing with the last clock object.
   if (frames?.[0].id === data[1] && time - frames[0].time >= 600) return
@@ -219,7 +283,16 @@ export function drawInteraction(c, p, time, clock) {
   c.fillStyle = '#030611'
   c.fillRect(0, 0, 1280, 720)
   c.globalCompositeOperation = 'lighter'
+  const bands = reactive && clock.bands
+  const bass = reactive ? Math.min(1, Math.max(level, bands?.kick || 0, bands?.bass || 0)) : 0
+  const high = Math.max(bands?.hat || 0, bands?.high || 0)
   switch (mode) {
+    case 'Signal weave':
+      weave(c, frames[0], time, bass, high)
+      break
+    case 'Phase echo':
+      echo(c, frames, time, bass, high)
+      break
     case 'Ripple water':
       water(c, frames, time)
       break
