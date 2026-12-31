@@ -235,6 +235,21 @@ async function main() {
       if (uploads !== 1 || gpu.getError()) throw Error('HDMI panels failed to share the movie upload')
       for (let i=0; i<fastPanels.length; i++)
         if (Math.abs(fastPanels[i]-gradedPanels[i]) > 2) throw Error('Opaque panel pixel mismatch at '+i)
+      // Resizing a narrow rotated overlay past 448 pixels used to cause
+      // an abrupt jump to a full-screen canvas upload.
+      const raster = gpu.texImage2D.bind(gpu)
+      let tile
+      gpu.texImage2D = (...args) => {
+        if (args[5] instanceof HTMLCanvasElement) tile = args[5]
+        raster(...args)
+      }
+      screen.width = 1024
+      screen.height = 768
+      project.surfaces = [project.surfaces[0], {...project.surfaces.at(-1),
+        points:[[.8,.1],[.8,.4],[.35,.4],[.35,.1]]}]
+      show(project,4000)
+      if (!tile || tile.width < 230 || tile.height < 461 || tile.width*tile.height > 220000)
+        throw Error('Wrong rotated tile resolution')
       project.surfaces = [project.surfaces[0]]
       show(project,16000)
       if (gpu.getError()) throw Error('Failed to release cached movie textures')

@@ -1075,19 +1075,26 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   function panelContext(s, b) {
     if (!hdmi || b.span || !plainQuad(s) || s.mesh || s.curves || s.bendX || s.bendY ||
         !(b.source === 'Iris Engine' || b.source === 'Interactive')) return ctx
-    const [a,b1,c,d] = s.points
-    const edge = (u,v) => Math.hypot((u[0]-v[0])*W, (u[1]-v[1])*Math.max(H,canvas.clientHeight))
-    const size = Math.max(edge(a,b1),edge(b1,c),edge(c,d),edge(d,a))
-    if (size > 448) return ctx
-    const side = size <= 256 ? 384 : 672
-    if (!panels.has(side)) {
+    const points = s.points
+    const edge = (i,j) => Math.hypot((points[i][0]-points[j][0])*canvas.width,
+      (points[i][1]-points[j][1])*canvas.height)
+    // Round each axis up separately with headroom for perspective and
+    // filtering. Rotating a narrow panel shouldn't allocate a square.
+    const size = n => Math.max(128,64*Math.ceil(n*1.2/64))
+    const width = size(Math.max(edge(0,1),edge(3,2)))
+    const height = size(Math.max(edge(0,3),edge(1,2)))
+    if (width*height >= W*H) return ctx
+    const key = width+'x'+height
+    if (!panels.has(key)) {
+      if (panels.size >= 6) panels.delete(panels.keys().next().value)
       const tile = document.createElement('canvas')
-      tile.width = tile.height = side
+      tile.width = width
+      tile.height = height
       const brush = tile.getContext('2d', {willReadFrequently:true})
-      brush.scale(side/W, side/H)
-      panels.set(side, brush)
+      brush.scale(width/W, height/H)
+      panels.set(key, brush)
     }
-    return panels.get(side)
+    return panels.get(key)
   }
   function paint(p, s, b, t, time, used, clock, level, upload = true, ctx = panelContext(s,b)) {
     ctx.clearRect(0, 0, W, H)

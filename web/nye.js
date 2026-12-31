@@ -13,11 +13,11 @@ const { sin, cos } = Math
 const fract = x => x - Math.floor(x)
 const seed = i => fract(43758.5453 * sin(i * 12.9898 + 4.1414))
 
-function surface(width, height = width) {
+function surface(width, height = width, options) {
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  return canvas.getContext('2d')
+  return canvas.getContext('2d', options)
 }
 
 function ramp(gradient, colors) {
@@ -371,7 +371,9 @@ function horizon(c, a, e, ink) {
 // the eyelids. The outer rings and pupil oscillate independently.
 let lens
 function irisTexture() {
-  const c = surface(600)
+  // Small HDMI panels use a software canvas. Keep the cached lens in
+  // CPU memory too, avoiding a GPU readback on every rotation.
+  const c = surface(600, 600, {willReadFrequently:true})
   c.translate(300, 300)
   circle(c, 296, ramp(c.createRadialGradient(0, 0, 42, 0, 0, 295),
     ['#fe2b05', '#ffcb0f', '#f44100', '#ff0581', '#410165', '#080027']))
