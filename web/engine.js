@@ -900,7 +900,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       plane.style.transform = 'matrix3d(' + matrix.join(',') + ')'
       planeMap = { surface: s, w, h }
     }
-    const pulse = b.react && procedural && !festive.includes(b.source) &&
+    const pulse = b.react && procedural && b.source !== 'Interactive' && !festive.includes(b.source) &&
       !nyeNames.includes(b.source) && !b.target
     plane.style.opacity = (b.opacity ?? 1) * (pulse ? .25 + .75 * level : 1)
     if (procedural) {
@@ -953,7 +953,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       ctx.scale(1 / (Math.max(...xs) - Math.min(...xs)), 1 / (Math.max(...ys) - Math.min(...ys)))
       ctx.translate(-Math.min(...xs) * W, -Math.min(...ys) * H)
     }
-    if (b.source === 'Interactive') drawInteraction(ctx, p, time, clock)
+    if (b.source === 'Interactive') drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
     else if (isPattern(b.source)) {
       const beats =
         b.react && clock.tempo ? ((time - clock.beatAt) * clock.tempo) / 60000 : (t * p.bpm) / 60
@@ -1297,7 +1297,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         gl.uniform1f(
           opacity,
           (b.opacity ?? 1) *
-            (b.react && !reactiveMedia && !festive.includes(b.source) && !nyeNames.includes(b.source) && !b.target ? 0.25 + 0.75 * level : 1) *
+            (b.react && !reactiveMedia && b.source !== 'Interactive' && !festive.includes(b.source) && !nyeNames.includes(b.source) && !b.target ? 0.25 + 0.75 * level : 1) *
           (blank ? 1 : Math.min(1, brightness)),
         )
         gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)

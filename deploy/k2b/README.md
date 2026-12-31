@@ -13,6 +13,14 @@ Set up in a trusted location. Anyone nearby can join the open setup network and 
 
 ## Maintenance
 
+For the [party camera](../../docs/interaction.md), the service needs the audio and video groups, alsa-utils and Debian's /usr/bin/ffmpeg with V4L2 support. The custom playback FFmpeg cannot capture a webcam. The installer enables PROMIN_USB_CAMERA=1 for on-demand video and PROMIN_USB_MIC=1 for USB audio. On existing installations add these lines to a systemd drop-in for promin.service, reload systemd and restart the service.
+
+~~~ini
+[Service]
+SupplementaryGroups=audio video
+Environment=PROMIN_USB_MIC=1 PROMIN_USB_CAMERA=1
+~~~
+
 The desktop task **Promin K2B main** checks GitHub every minute while Windows is signed in and awake. It builds the committed Rust server and bundled web files, then transfers the executable through SSH on Tailscale. The board keeps the previous executable and a copy of the room when present. Expect a brief interruption during activation. System services and provisioning scripts are installed separately.
 
 To roll back, pause the task and run this as the Promin SSH account.

@@ -5,6 +5,7 @@ mod network;
 mod studio_feed;
 mod timeline;
 mod usb_audio;
+mod usb_camera;
 use axum::{
     Json, Router,
     body::Body,
@@ -175,13 +176,13 @@ async fn read(State(s): State<Shared>) -> Json<V> {
         }
     }
     let mut status = read_json(&s.dir, "cast.json");
-    let motion = {
+    let (motion, camera) = {
         let mut live = s.live.lock().await;
         if p["recoverCast"] == true {
             live.recover(&status, &s.dir, t);
         }
         live.status(&mut status);
-        live.motion(t).1.to_vec()
+        (live.motion(t).1.to_vec(), live.camera.status())
     };
     let (meter, linked) = live::signals(&s, t).await;
     let usb = s.usb.lock().await.status();
@@ -189,7 +190,7 @@ async fn read(State(s): State<Shared>) -> Json<V> {
         (seen != 0 && t.saturating_sub(seen) < 15_000).then_some([w, h])
     });
     Json(
-        json!({"displays":displays,"project":*p,"now":t,"media":s.media,"cast":status,"usbMic":usb,"bands":meter.bands(),"motion":motion,"linked":linked,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
+        json!({"usbCamera":camera,"displays":displays,"project":*p,"now":t,"media":s.media,"cast":status,"usbMic":usb,"bands":meter.bands(),"motion":motion,"linked":linked,"level":meter.level,"tempo":meter.tempo,"beatAt":meter.beat_at}),
     )
 }
 async fn upload(State(s): State<Shared>, Path(ext): Path<String>, mut body: Body) -> Api {
@@ -453,6 +454,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/upload/{ext}", post(upload))
         .route("/cast", post(command))
         .route("/preview", post(live::preview))
+        .route("/usb-camera", post(usb_camera::control))
         .route("/spray", post(live::spray))
         .route("/monitor", get(live::monitor))
         .route(

@@ -62,7 +62,8 @@ pub struct Live {
     sessions: HashMap<String, Session>,
     draft: Option<(u64, u64, V)>,
     sequence: u64,
-    motion: (u64, Vec<u16>),
+    pub camera: crate::usb_camera::Camera,
+    pub motion: (u64, Vec<u16>),
 }
 
 impl Live {
@@ -318,7 +319,10 @@ pub async fn preview(State(s): State<Shared>, Json(data): Json<V>) -> Api {
                     .ok_or_else(|| bad("Invalid motion sample"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        s.live.lock().await.motion = (now(), motion);
+        let mut live = s.live.lock().await;
+        if !live.camera.active() {
+            live.motion = (now(), motion);
+        }
     }
     if data["project"].is_null() {
         return Ok(Json(V::Null));

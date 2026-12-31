@@ -26,6 +26,8 @@ cat >/etc/systemd/system/promin.service <<'EOF'
 Description=Promin
 [Service]
 User=promin
+SupplementaryGroups=audio video
+Environment=PROMIN_USB_MIC=1 PROMIN_USB_CAMERA=1
 WorkingDirectory=/home/promin
 ExecStart=/opt/run-show.sh
 Restart=always

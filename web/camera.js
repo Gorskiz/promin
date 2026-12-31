@@ -1,4 +1,4 @@
-import { cols, rows, modes } from './interaction.js'
+import { cols, rows, modes, partyModes } from './interaction.js'
 
 const count = cols * rows
 
@@ -257,10 +257,55 @@ export function readMotion() {
   }
 }
 
+export function stopPhoneCamera() {
+  if (session) stop(session)
+}
+
+export function boardControls({ usbCamera, boardCamera, button, row, side, el }) {
+  if (!usbCamera) return
+  const active = usbCamera !== 'off'
+  const status = {
+    off: 'Aim away from the projection. Leave the frame for two seconds when starting.',
+    starting: 'Opening the board webcam…',
+    waiting: 'Waiting for a USB webcam. Reconnect it to resume.',
+    retrying: 'Cannot read the webcam. Retrying automatically.',
+    learning: 'Learning the background. Step out of view.',
+    tracking: 'Tracking on the board. Reset with an empty frame if the camera moves.',
+  }
+  el('p', side, status[usbCamera])
+  const r = row(side)
+  button(r, active ? 'Stop board camera' : 'Start board camera', () => boardCamera(!active), active)
+  if (active) button(r, 'Reset view', () => boardCamera(true))
+  el('small', side, 'The board keeps tracking after you close this page. Only silhouettes and movement are shared.')
+}
+
+export function partyTools(api) {
+  const { p, side, el, button, change, say } = api
+  boardControls(api)
+  el('p', side, 'Signal weave bends lines around dancers. Phase echo splits their silhouettes on the bass.')
+  const missing = partyModes.filter(mode =>
+    !p.scenes.some(scene => Object.values(scene.layers).some(b => b?.source === 'Interactive' && b.cameraMode === mode)))
+  if (missing.length) {
+    button(side, 'Add party scenes', () => {
+      if (p.scenes.length + missing.length > 128) return say('Not enough room for party scenes.')
+      change(() => {
+        for (const cameraMode of missing) {
+          const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
+            source: 'Interactive', color: '#ffffff', cameraMode, react: true, span: p.surfaces.length > 1,
+          }]))
+          p.scenes.push({ name: cameraMode, layers })
+        }
+      })
+    })
+  }
+  el('small', side, 'Choose a scene in Running order to put it on the wall. Adjust tracking in Create → Interactive camera.')
+}
+
 export function cameraTools(api) {
   const { p, layer, side, el, row, field, button, toggle, change, invalidate } = api
   const selected = layer().source === 'Interactive'
   settings = p.interaction && typeof p.interaction === 'object' ? p.interaction : {}
+  boardControls(api)
   if (!selected) {
     button(side, 'Interactive projection', () =>
       change(() => {
@@ -275,7 +320,8 @@ export function cameraTools(api) {
     if (!session) return
   }
   el('h3', side, 'Body tracking')
-  el('p', side, 'Only silhouettes and movement are shared with outputs. Camera video stays here.')
+  const board = api.usbCamera && api.usbCamera !== 'off'
+  if (!board) el('p', side, 'Only silhouettes and movement are shared with outputs. Camera video stays here.')
   if (session) {
     const controls = row(side)
     button(controls, session.stream ? 'Stop camera' : 'Cancel camera', session.close, true)
@@ -295,7 +341,7 @@ export function cameraTools(api) {
       current.preview = mask.getContext('2d')
       feedback(current, current.status.textContent)
     }
-  } else {
+  } else if (!board) {
     el('p', side, 'Aim at a still background and leave the frame for two seconds after starting.')
     button(side, 'Start camera', () => start(api))
   }
@@ -303,8 +349,10 @@ export function cameraTools(api) {
   settings.mode ??= modes[0]
   settings.mirror ??= true
   settings.sensitivity ??= 55
-  field('Interaction', settings, 'mode', 'select', modes, false, side)
-  if (settings.mode === 'Hand geometry')
+  const b = layer()
+  if (b.cameraMode) field('Interaction', b, 'cameraMode', 'select', modes, false, side)
+  else field('Interaction', settings, 'mode', 'select', modes, false, side)
+  if ((b.cameraMode || settings.mode) === 'Hand geometry')
     el('p', side, 'Stretch both arms out. Spread, lift or tilt your hands to reshape the rings.')
   field('Sensitivity', settings, 'sensitivity', 'range', [0, 100, 1], false, side)
   toggle(row(side), 'Mirror camera', settings, 'mirror')
