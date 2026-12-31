@@ -1,5 +1,13 @@
 # Interactive projections
 
+## Bass scenes
+
+Choose **Perform → Add bass scenes** to append the missing looks without changing the active scene. In **Scene pads**, choose **Tidal silk** for a folded ribbon, **Mercury pool** for liquid chrome, **Iris drive** for a rotating aperture, **Laser vellum** for fine green waves, **Redshift** for a red tunnel or **After tide** for a silver ripple. In Cue mode, tap **Take** to go live.
+
+For just one surface, search **usb mic** under **Create → Browse library → Imports**. The six looks move in silence and use the USB mic when it shows **Listening**. Bass changes shape, kicks add short accents and treble lights the fine detail. Keep the mic away from the subwoofer if the signal distorts.
+
+The K2B draws these scenes and both party camera modes directly on mapped quads at 512 × 288 internally, scaling to the display. Complex mixes and rack effects use 352 × 198. Extra layers, masks and other effects can lower frame rate. The board requests 30 FPS camera capture and limits automatic exposure time on supported webcams. A little side lighting helps when the shorter exposures make dancers harder to see.
+
 ## Party camera on the K2B
 
 Open **Perform → Party camera** and choose **Add party scenes**. This appends the missing looks to the running order and leaves the current scene selected. Turn off automatic playback if you want to choose exactly when they appear.

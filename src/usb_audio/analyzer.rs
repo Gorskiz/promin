@@ -92,20 +92,29 @@ impl Analyzer {
             }
         }
         // Compress the useful room-mic range, suppress the idle noise floor.
-        let bands = power.map(|n| {
+        let raw_levels = power.map(|n| {
             let db = 10. * (n / BLOCK as f64).max(1e-10).log10() as f32;
-            ((db + 62.) * gain / 46.).clamp(0., 1.)
+            ((db + 62.) * gain / 46.).max(0.)
+        });
+        // Reserve headroom above -30 dBFS at unity gain. Detect transients
+        // before compression so a loud sustained bass line cannot hide kicks.
+        let bands = raw_levels.map(|x| {
+            if x <= 0.7 {
+                x
+            } else {
+                1. - 0.3 * (-(x - 0.7) / 0.3).exp()
+            }
         });
         let [sub, bass, low_mid, mid, presence, high] = bands;
         let low = sub.max(bass);
-        let rise = |i: usize| (bands[i] - self.prev[i] - 0.035).max(0.);
+        let rise = |i: usize| (raw_levels[i] - self.prev[i] - 0.035).max(0.);
         let kick = (1.8 * rise(0).max(rise(1)) - 0.35 * rise(5)).clamp(0., 1.);
         let snare = (1.6 * (rise(4) * rise(2).max(rise(3))).sqrt()).min(1.);
         let hat = (1.8 * rise(5) - 0.6 * rise(3)).clamp(0., 1.);
         let vocal =
             (0.7 * mid + 0.3 * presence + 0.2 * low_mid - 0.3 * high - 0.2 * low).clamp(0., 1.);
         let energy = (bands.iter().map(|n| n * n).sum::<f32>() / 6.).sqrt();
-        self.prev = bands;
+        self.prev = raw_levels;
         // Trigger the wall immediately. Only publish BPM after four consistent intervals.
         let elapsed = t.saturating_sub(self.last_hit);
         if kick > 0.19 && low > 0.16 && elapsed >= 245 {
@@ -191,6 +200,26 @@ mod tests {
                 ((1000. * (2. * PI * hz * i as f64 / RATE as f64).sin()) as i16).to_le_bytes()
             })
             .collect()
+    }
+
+    #[test]
+    fn kicks_survive_a_loud_bass_floor() {
+        let mut analyzer = Analyzer::default();
+        let loud = |gain: i16| {
+            tone(100.)
+                .chunks_exact(2)
+                .flat_map(|p| (i16::from_le_bytes([p[0], p[1]]) * gain).to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let (floor, peak) = (loud(13), loud(31));
+        for i in 0..250 {
+            let t = 10000 + i * MS;
+            let m = analyzer.sample(if i % 25 < 5 { &peak } else { &floor }, t, &V::Null);
+            if i > 125 && i % 25 == 0 {
+                assert_eq!(m.beat_at, t);
+                assert_eq!(m.tempo, 120);
+            }
+        }
     }
 
     #[test]

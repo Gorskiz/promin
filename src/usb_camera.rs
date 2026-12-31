@@ -81,7 +81,49 @@ async fn watch(s: Shared) {
     }
 }
 
+// On the K2B, the C920 accepts 30 Hz but defaults to 66 ms exposures in
+// dim rooms. Keep automatic gain/exposure and cap its frame interval only
+// while tracking. Unsupported controls leave other cameras unchanged.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod frame_interval {
+    use std::{fs::File, os::fd::AsRawFd};
+
+    // Linux arm64 videodev2.h, struct v4l2_control { __u32 id; __s32 value; }.
+    const GET: libc::Ioctl = 0xc008561bu32 as libc::Ioctl;
+    const SET: libc::Ioctl = 0xc008561cu32 as libc::Ioctl;
+    const EXPOSURE_AUTO_PRIORITY: i32 = 0x009a0903;
+
+    pub struct Fixed(File);
+
+    impl Fixed {
+        pub fn request(device: &str) -> Option<Self> {
+            let file = File::options().read(true).write(true).open(device).ok()?;
+            if control(&file, GET, 0) == Some(1) && control(&file, SET, 0) == Some(0) {
+                Some(Self(file))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn control(file: &File, request: libc::Ioctl, value: i32) -> Option<i32> {
+        let mut pair = [EXPOSURE_AUTO_PRIORITY, value];
+        // SAFETY: both requests use exactly two 32-bit words. The open file
+        // and writable buffer outlive the synchronous ioctl.
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, pair.as_mut_ptr()) };
+        (rc == 0).then_some(pair[1])
+    }
+
+    impl Drop for Fixed {
+        fn drop(&mut self) {
+            let _ = control(&self.0, SET, 1);
+        }
+    }
+}
+
 async fn capture(s: &Shared, device: &str) -> io::Result<()> {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    let _interval = frame_interval::Fixed::request(device);
     // The board's custom playback build has avdevice disabled.
     let mut child = Command::new("/usr/bin/ffmpeg")
         .args([
@@ -91,7 +133,7 @@ async fn capture(s: &Shared, device: &str) -> io::Result<()> {
             "-f",
             "v4l2",
             "-framerate",
-            "15",
+            "30",
             "-video_size",
             "320x180",
             "-input_format",
@@ -102,6 +144,8 @@ async fn capture(s: &Shared, device: &str) -> io::Result<()> {
             "1",
             "-vf",
             "scale=80:45:flags=area,format=gray",
+            "-vsync",
+            "0",
             "-threads",
             "1",
             "-f",
