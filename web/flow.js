@@ -1,3 +1,5 @@
+import { acid, acidCamera } from './acid.js'
+
 // Each piece is a single pass on the projection mesh. Time wraps at ten
 // revolutions, so fractional rates in tenths stay continuous at midnight.
 const scores = {
@@ -65,10 +67,12 @@ const scores = {
     vec3 silver=mix(vec3(.32,.43,.62),vec3(1.,.96,.88),.5+.5*cos(a+t*.4));
     return smoothstep(.15,.42,r)*silver*(wire*(.88+air)+.19+hit*.5)*exp(-4.*abs(lace))
       +vec3(1.,.24,.035)*beam(65.*d); `,
+  ...acid,
 }
 export const flowNames = Object.keys(scores)
 
 const camera = {
+  ...acidCamera,
   'Aqua prism': `
     float surf=.06*sin(7.*p.x+t*2.)+.04*cos(11.*p.y-t);
     vec2 bend=vec2(surf*(.2+low),0.);
@@ -168,7 +172,9 @@ export function flowAudio() {
   }
 }
 
-export function flowScore(t, audio) {
+export function flowScore(t, audio, name) {
+  if (Object.hasOwn(acid, name) || Object.hasOwn(acidCamera, name))
+    return [(t % 8) * Math.PI / 4, ...audio]
   return [t % (20*Math.PI), ...audio]
 }
 

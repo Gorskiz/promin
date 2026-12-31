@@ -114,7 +114,7 @@ export function flowPreview(c, source, t, audio, time, motion) {
     preview.uploadMask ??= silhouettes(gl, makeTexture(gl))
     preview.uploadMask(time, motion)
   }
-  gl.uniform4fv(score, flowScore(t, audio))
+  gl.uniform4fv(score, flowScore(t, audio, source))
   gl.drawArrays(gl.TRIANGLES, 0, 3)
   c.drawImage(gl.canvas, 0, 0, W, H)
   return true
@@ -1294,7 +1294,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             uploadMask ??= silhouettes(gl, texture())
             uploadMask(time, clock.motion)
           }
-          gl.uniform4fv(uniforms.score, flowScore(t, b.react ? audio : [0,0,0]))
+          gl.uniform4fv(uniforms.score, flowScore(t, b.react ? audio : [0,0,0], key))
           needsBlend = !ungraded || fade !== undefined
         } else if (
           !isPattern(b.source) &&

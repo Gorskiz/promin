@@ -21,20 +21,28 @@ async function main() {
     const sheet = await page.evaluate(async capture => {
       const { renderer, defaults, full } = await import('./engine.js')
       const { flowNames, flowAudio } = await import('./flow.js')
+      // Eight kicks at 160 BPM over a sustained bass line.
       const listen = flowAudio()
+      for (let beat = 0; beat < 8; beat++) {
+        const [, attack] = listen(beat * 375, {bands:{sub:.84,kick:.46}}, 0)
+        const [low, release] = listen(beat * 375 + 335, {bands:{sub:.84}}, 0)
+        if (low < .8 || attack < .9 || release > .15) throw Error('Fast kicks merged into bass')
+      }
+      const fast = flowAudio()
       for (let time=1000; time<4000; time+=300) {
         const clock = {beatAt:time, bands:{sub:.95, kick:.8}}
-        const peak = listen(time, clock, .95)[1]
-        const tail = listen(time+260, clock, .95)[1]
+        const peak = fast(time, clock, .95)[1]
+        const tail = fast(time+260, clock, .95)[1]
         if (peak-tail < .45) throw Error('Sustained bass buried the 200 BPM kick')
       }
+      const { acidNames, acidModes } = await import('./acid.js')
       const { partyModes } = await import('./interaction.js')
       const canvas = document.createElement('canvas')
       const draw = renderer(canvas, x => x, null, null, true)
       const gl = canvas.getContext('webgl')
       const proof = document.createElement('canvas')
       proof.width = 960
-      proof.height = 270*Math.ceil((flowNames.length+partyModes.length)/2)
+      proof.height = 270*Math.ceil((flowNames.length+partyModes.length+acidModes.length)/2)
       const c = proof.getContext('2d')
       const p = defaults()
       p.start = 0
@@ -48,27 +56,41 @@ async function main() {
         if (x*x+(y-10)**2 < 25 || (y>15 && Math.abs(x)<9)) motion[8+(i>>3)] |= 1<<(2*(i%8))
       }
       let n = 0
-      for (const name of [...flowNames, ...partyModes]) {
+      for (const name of [...flowNames, ...partyModes, ...acidModes]) {
         b.source = flowNames.includes(name) ? name : 'Interactive'
         b.cameraMode = name
-        const time = 4000 + n*2000
-        p.start = time - 3200
-        function frame(beat, mask=motion) {
-          draw(p,time,0,beat,false,{ motion:mask, bands:{bass:beat,kick:.38*beat,high:.45*beat} })
+        let time = 10000 + n * 20000
+        // Reset the envelopes between samples while holding visual phase fixed.
+        function frame(bass, kick, mask = motion, phase = 3200) {
+          time += 1000
+          p.start = time - phase
+          draw(p,time,0,bass,false,{ motion:mask, bands:{bass,kick} })
           const bytes = new Uint8Array(canvas.width*canvas.height*4)
           gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
           if (gl.getError() !== gl.NO_ERROR) throw Error(name+' GL error')
           return bytes
         }
-        const quiet = frame(0), loud = frame(.92)
-        let delta = 0
-        for (let i = 0; i < loud.length; i++) delta += Math.abs(loud[i]-quiet[i])
-        if (delta < loud.length) throw Error(name+' did not respond to kick')
+        function difference(a,b) {
+          let delta = 0
+          for (let i = 0; i < a.length; i++) delta += Math.abs(a[i]-b[i])
+          return delta / a.length
+        }
+        const quiet = frame(0,0), loud = frame(.92,.45)
+        if (difference(quiet,loud) < 1) throw Error(name+' did not respond to audio')
+        if (acidNames.includes(name) || acidModes.includes(name)) {
+          const bass = frame(.92,0)
+          if (difference(quiet,bass) < .3 || difference(bass,loud) < .3)
+            throw Error(name+' missing bass or kick response')
+          const masked = difference(loud,frame(.92,.45,[]))
+          if (acidModes.includes(name) ? masked < 1 : masked !== 0)
+            throw Error(name+' incorrect webcam response')
+          if (difference(loud,frame(.92,.45,motion,11200)) > .05)
+            throw Error(name+' failed eight-second loop')
+          if (difference(loud,frame(.92,.45,motion,4200)) < 1)
+            throw Error(name+' static animation')
+        }
         if (partyModes.includes(name)) {
-          // Reset the temporal mask while holding the animation phase fixed.
-          draw(p,time-1000,0,0,false,{ motion:[] })
-          frame(0, [])
-          const empty = frame(.92, [])
+          const empty = frame(.92,.45,[])
           if (!loud.some((v,i) => Math.abs(v-empty[i])>16)) throw Error(name+' ignored the silhouette')
         }
         if (capture) {
