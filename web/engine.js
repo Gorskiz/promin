@@ -430,12 +430,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   canvas.height = H
   const gl = canvas.getContext('webgl', {
     alpha: false,
-    depth: false,
+    depth: hdmi,
     desynchronized: receiver,
     preserveDrawingBuffer: !receiver && !hdmi,
     antialias: !receiver && !hdmi,
   })
   if (!gl) throw Error('WebGL unavailable. Enable hardware acceleration.')
+  const hasDepth = hdmi && gl.getContextAttributes().depth
   // Compute one continuous wave in output coordinates before perspective
   // interpolation. Older Cast fragment shaders have a tight uniform budget.
   const vertex = `
@@ -522,11 +523,14 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
  #endif
  ${name ? flowShader(name) : ''}
  void main(){
+   #ifdef OPAQUE_PANEL
+   vec3 pixel=texture2D(img,sampleAt*crop.xy+crop.zw).rgb;
+   vec4 c=vec4(mix(pixel,pixel.gbr,.24*bass)*(1.+.38*bass),1.);
+   #elif defined(FLOW)
+   vec4 c=vec4(flow(sampleAt)*(1.+.22*score.z),1.);
+   #else
    vec2 uv=sampleAt*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
-   #ifdef FLOW
-   vec4 c=vec4(flow(uv)*(1.+.22*score.z),1.);
-   #else
    vec4 c=texture2D(img,uv*tile.xy+tile.zw);
    #ifdef WALL_PULSE
    #ifdef DETAILS
@@ -543,7 +547,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
    if(traceTime>=0.) c.rgb=traceLight(vec2(uv.x,1.-uv.y),c.rgb);
    #endif
    #endif
-   #ifdef NEUTRAL
+   #if defined(NEUTRAL) || defined(OPAQUE_PANEL)
    gl_FragColor=c;
    #else
    // Lift midtones without brightening the near-black pattern background.
@@ -576,7 +580,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   }
   const normal = compileMesh('')
   const flows = new Map(), listen = flowAudio()
-  let audio, uploadMask, displayAspect
+  let audio, uploadMask, displayAspect, opaqueMesh
   let linkedMesh, detailEnabled = false
   try {
     linkedMesh = compileMesh('#define WALL_PULSE 1\n#define DETAILS 1\n')
@@ -1316,6 +1320,15 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     return playing
   }
 
+  function opaquePanel(b) {
+    return !b.span && (b.source === 'Iris Engine' ||
+      (!b.beats && !b.contour && movies.get(b.source)?.frames &&
+        (b.zoom ?? 1) >= 1 && !b.panX && !b.panY))
+  }
+  function ungradedPanel(s, b) {
+    return !s.correction && !s.left && !s.right && !s.top && !s.bottom &&
+      (b.opacity ?? 1) === 1 && (!b.blend || b.blend === 'Normal')
+  }
   function drawScene(p, scene, start, fb, time, output, inputLevel, editing, clock, used, takeover, deck, fade) {
     ready = true
     let sharedFrame = false
@@ -1339,14 +1352,25 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (scene.wallPulse && pulseEnabled) for (let i = 0; i < 3; i++)
       gl.uniform3f(hits[i], waves[i*3], waves[i*3+1], waves[i*3+2])
     gl.clearColor(0, 0, 0, fb ? 0 : 1)
-    if (fade === undefined) gl.clear(gl.COLOR_BUFFER_BIT)
     // Keep the original 0–100% fade separate from the RGB boost above 100%.
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
+    const neutralPicture = brightness === 1 && (p.saturation ?? 1) === 1
+    const simpleHDMI = hdmi && neutralPicture && !scene.wallPulse && !takeover && !fb && fade === undefined
+    // Opaque panels all have the same depth. Drawing the top one first
+    // lets early depth rejection skip every covered background pixel.
+    const frontFirst = simpleHDMI && hasDepth && !p.grid && !p.black && p.surfaces.length > 1 &&
+      p.surfaces.every(s => {
+        const b = scene.layers[s.id]
+        return b && !s.blank && plainQuad(s) && !s.mesh && !s.curves && !s.bendX && !s.bendY &&
+          !b.routes?.length && ungradedPanel(s,b) && (flowKey(b,p) || opaquePanel(b))
+      })
+    if (frontFirst) gl.enable(gl.DEPTH_TEST)
+    if (fade === undefined) gl.clear(gl.COLOR_BUFFER_BIT | (frontFirst ? gl.DEPTH_BUFFER_BIT : 0))
     let slot = deck * 12
     let blending = true
     if (!p.black)
       for (let i = 0; i < p.surfaces.length; i++) {
-        const s = p.surfaces[i]
+        const s = p.surfaces[frontFirst ? p.surfaces.length - 1 - i : i]
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
         const blank = s.blank && !p.grid
         let raw = p.grid ? { source: 'Grid' } : blank ? blackout : scene.layers[s.id]
@@ -1354,15 +1378,18 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         if (receiver && raw.source === 'Studio feed') raw = { source: 'Grid' }
         const { layer: b, level } = reactiveLayer(raw, clock, inputLevel)
         const key = plainQuad(s) && flowKey(b, p)
-        const ungraded = key && brightness === 1 && (p.saturation ?? 1) === 1 &&
-          !s.correction && !s.left && !s.right && !s.top && !s.bottom &&
-          (b.opacity ?? 1) === 1 && (!b.blend || b.blend === 'Normal')
+        const ungraded = neutralPicture && ungradedPanel(s,b)
+        // Avoid discard and alpha blending on opaque tiles so the Mali GPU
+        // can skip the background shader behind them. A panned or cropped
+        // layer can expose the background and must use the normal shader.
+        const opaque = simpleHDMI && !key && ungraded && plainQuad(s) && opaquePanel(b)
         const variant = ungraded ? key + ':neutral' : key
         if (key && !flows.has(variant)) {
           const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '')
           flows.set(variant, compileMesh(flags, key))
         }
-        const uniforms = key ? flows.get(variant) : base
+        if (opaque) opaqueMesh ??= compileMesh('#define OPAQUE_PANEL 1\n')
+        const uniforms = key ? flows.get(variant) : opaque ? opaqueMesh : base
         if (pg !== uniforms.pg) {
           pg = uniforms.pg
           restoreMesh()
@@ -1378,7 +1405,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         let count = range.count
         const tex = generated && b.color === raw.color && generated.get(s)
         let motion, details, detailRect
-        let needsBlend = true
+        let needsBlend = !opaque
         gl.uniform1f(traceTime, -1)
         gl.uniform4f(crop, 1, 1, 0, 0)
         gl.uniform4f(tile, 1, 1, 0, 0)
@@ -1557,6 +1584,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           movingCount++
         }
       }
+    if (frontFirst) gl.disable(gl.DEPTH_TEST)
     if (!blending) gl.enable(gl.BLEND)
     return ready
   }

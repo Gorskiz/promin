@@ -1,10 +1,10 @@
 //! Streaming equivalents of the controller's six bands and musical cues.
-//! The filter memory and envelopes are the only history between 20 ms reads.
+//! Analyze overlapping 20 ms power windows on each 10 ms USB period.
 use super::{Meter, V};
 use std::f64::consts::{PI, SQRT_2};
 
 pub(super) const RATE: usize = 48000;
-const MS: u64 = 20;
+const MS: u64 = 10;
 pub(super) const BLOCK: usize = RATE / 1000 * MS as usize;
 
 struct Filter {
@@ -52,6 +52,8 @@ impl Default for Bank {
 #[derive(Default)]
 pub(super) struct Analyzer {
     bank: Bank,
+    previous_power: [f64; 6],
+    recent: [f32; 6],
     prev: [f32; 6],
     envelope: [f32; 14],
     out: [f32; 14],
@@ -92,10 +94,14 @@ impl Analyzer {
             }
         }
         // Compress the useful room-mic range, suppress the idle noise floor.
-        let raw_levels = power.map(|n| {
-            let db = 10. * (n / BLOCK as f64).max(1e-10).log10() as f32;
+        let level = |mean: f64| {
+            let db = 10. * mean.max(1e-10).log10() as f32;
             ((db + 62.) * gain / 46.).max(0.)
+        };
+        let raw_levels = std::array::from_fn(|i| {
+            level((power[i] + self.previous_power[i]) / (2 * BLOCK) as f64)
         });
+        self.previous_power = power;
         // Reserve headroom above -30 dBFS at unity gain. Detect transients
         // before compression so a loud sustained bass line cannot hide kicks.
         let bands = raw_levels.map(|x| {
@@ -107,14 +113,18 @@ impl Analyzer {
         });
         let [sub, bass, low_mid, mid, presence, high] = bands;
         let low = sub.max(bass);
-        let rise = |i: usize| (raw_levels[i] - self.prev[i] - 0.035).max(0.);
+        let rise = |i: usize| {
+            let onset = level(power[i] / BLOCK as f64);
+            (onset.max(raw_levels[i]) - self.prev[i] - 0.035).max(0.)
+        };
         let kick = (1.8 * rise(0).max(rise(1)) - 0.35 * rise(5)).clamp(0., 1.);
         let snare = (1.6 * (rise(4) * rise(2).max(rise(3))).sqrt()).min(1.);
         let hat = (1.8 * rise(5) - 0.6 * rise(3)).clamp(0., 1.);
         let vocal =
             (0.7 * mid + 0.3 * presence + 0.2 * low_mid - 0.3 * high - 0.2 * low).clamp(0., 1.);
         let energy = (bands.iter().map(|n| n * n).sum::<f32>() / 6.).sqrt();
-        self.prev = raw_levels;
+        self.prev = self.recent;
+        self.recent = raw_levels;
         // Trigger the wall immediately. Only publish BPM after four consistent intervals.
         let elapsed = t.saturating_sub(self.last_hit);
         if kick > 0.19 && low > 0.16 && elapsed >= 245 {
@@ -176,6 +186,12 @@ impl Analyzer {
             u8::from(self.quiet >= 450) as f32,
         ];
         for (i, target) in raw.into_iter().enumerate() {
+            // Percussion and drops need a leading edge on this frame.
+            // Keep the user's slower envelope for sustained frequency bands.
+            if matches!(i, 7..=9 | 12) {
+                self.out[i] = target.max(follow(self.out[i], 0., decay.min(48.)));
+                continue;
+            }
             let env = &mut self.envelope[i];
             *env = follow(*env, target, if target > *env { attack } else { decay });
             self.out[i] = follow(self.out[i], *env, smoothing);
@@ -215,17 +231,33 @@ mod tests {
         for bpm in [120_u64, 145, 160, 175, 185, 200] {
             let mut analyzer = Analyzer::default();
             let mut last = 0;
-            for i in 0..350 {
+            for i in 0..700 {
                 let t = 10000 + i * MS;
                 let phase = (i * MS * bpm) % 60000;
                 let m = analyzer.sample(if phase < 80 * bpm { &peak } else { &floor }, t, &V::Null);
                 if phase < MS * bpm {
                     last = t;
                 }
-                if i > 150 {
+                if i > 300 {
                     assert_eq!(m.beat_at, last, "missed or extra kick at {bpm} BPM");
                     assert!(m.tempo.abs_diff(bpm) <= 3, "{} vs {bpm}", m.tempo);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn percussion_bypasses_slow_level_smoothing() {
+        let mut analyzer = Analyzer::default();
+        let settings = json!({"attack":300,"smoothing":400,"decay":500});
+        let first = analyzer.sample(&tone(100.), 10000, &settings);
+        assert_eq!(first.beat_at, 10000);
+        assert!(first.bands()["kick"].as_f64().unwrap() > 0.8);
+        assert!(first.level < 0.02);
+        for i in 1..=18 {
+            let m = analyzer.sample(&tone(100.), 10000 + i * MS, &settings);
+            if i == 18 {
+                assert!(m.bands()["kick"].as_f64().unwrap() < 0.06);
             }
         }
     }
@@ -236,25 +268,25 @@ mod tests {
         let bass = tone(100.);
         let silence = tone(0.);
         let treble = tone(9000.);
-        for i in 0..150 {
+        for i in 0..300 {
             let t = 10000 + i * MS;
-            let m = analyzer.sample(if i % 25 < 6 { &bass } else { &silence }, t, &V::Null);
+            let m = analyzer.sample(if i % 50 < 12 { &bass } else { &silence }, t, &V::Null);
             if i == 0 {
                 assert!(m.bands()["kick"].as_f64().unwrap() > 0.14);
                 assert_eq!(m.beat_at, t);
             }
-            if i == 105 {
+            if i == 210 {
                 assert_eq!(m.tempo, 120);
                 assert!(m.level > 0.5)
             }
         }
-        for i in 0..150 {
+        for i in 0..300 {
             analyzer.sample(&silence, 13000 + i * MS, &V::Null);
         }
         let quiet = analyzer.sample(&silence, 16000, &V::Null);
         assert_eq!(quiet.tempo, 0);
         assert!(quiet.level < 0.001 && quiet.bands()["silence"].as_f64().unwrap() > 0.99);
-        for i in 1..20 {
+        for i in 1..40 {
             analyzer.sample(&treble, 16000 + i * MS, &V::Null);
         }
         let high = analyzer.sample(&treble, 16400, &V::Null);

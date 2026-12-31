@@ -156,7 +156,7 @@ export function flowShader(name) {
 // Track the local bass floor separately from the fast kick envelope.
 // Sustained pressure widens shapes while changes above it articulate beats.
 export function flowAudio() {
-  let last, floor = 0, kickFloor = 0, low = 0, hit = 0, air = 0
+  let last, lastBeat, floor = 0, kickFloor = 0, low = 0, hit = 0, air = 0
   return (time, clock, level) => {
     const b = clock.bands || {}
     const input = Math.max(b.sub || 0, b.bass || 0, level || 0)
@@ -171,16 +171,22 @@ export function flowAudio() {
     last = time
     floor += (input - floor) * (1 - Math.exp(-ms / 1700))
     low += (input - low) * (1 - Math.exp(-ms / (input > low ? 30 : 135)))
-    air += (Math.max(b.hat || 0, b.high || 0) - air) * (1 - Math.exp(-ms / 60))
+    const treble = Math.max(b.hat || 0, b.high || 0)
+    air += (treble - air) * (1 - Math.exp(-ms / (treble > air ? 9 : 52)))
     // In a loud room the kick detector rarely reaches zero. Respond to
     // excursions above its own floor, then recover before the next kick.
-    hit = Math.min(1, Math.max(hit * Math.exp(-ms / 96), (kick-kickFloor)*4.8, (input-floor)*5))
+    hit = Math.min(1, Math.max(hit * Math.exp(-ms / 68), (kick-kickFloor)*4.8,
+      (input-floor)*3, .7*(b.snare || 0), b.drop || 0))
     kickFloor += (kick - kickFloor) * (1 - Math.exp(-ms / 620))
     // Leave room for a fresh onset even when the analyzer's kick envelope
     // is still high from the last beat. At 200 BPM the gap is only 300 ms.
     const age = time - clock.beatAt
-    const accent = clock.beatAt && age >= 0 && age < 600
-      ? Math.max(.5*hit, Math.exp(-age / 95))
+    // A beat may land between display frames. Give its first visible frame
+    // full strength, then follow the microphone timestamp on the release.
+    const fresh = clock.beatAt && age >= 0 && age < 100 && clock.beatAt !== lastBeat
+    if (fresh) lastBeat = clock.beatAt
+    const accent = fresh ? 1 : clock.beatAt && age >= 0 && age < 600
+      ? Math.max(.5*hit, Math.exp(-age / 72))
       : hit
     return [low, accent, air]
   }

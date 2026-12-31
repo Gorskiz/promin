@@ -82,6 +82,7 @@ fn devices(proc: &Path, sys: &Path) -> Vec<(String, String)> {
 async fn capture(
     doc: &Mutex<V>,
     usb: &Mutex<Input>,
+    ready: &tokio::sync::Notify,
     command: &mut Command,
     device: &str,
 ) -> io::Result<()> {
@@ -103,7 +104,8 @@ async fn capture(
         if settings["usbMic"] == false {
             break;
         }
-        let reading = analyzer.sample(&buffer, now(), settings);
+        let t = now();
+        let reading = analyzer.sample(&buffer, t, settings);
         drop(room);
         let mut input = usb.lock().await;
         if !connected {
@@ -111,6 +113,12 @@ async fn capture(
             connected = true;
         }
         input.reading = Some(reading);
+        drop(input);
+        // Wake the projection on each detected beat. Ordinary updates stay
+        // paced so camera masks aren't sent at the full USB sample rate.
+        if reading.beat_at == t {
+            ready.notify_waiters();
+        }
     }
     Ok(())
 }
@@ -144,7 +152,7 @@ pub async fn watch(s: Shared) {
                     "--period-time=10000",
                     "--buffer-time=80000",
                 ]);
-                if capture(&s.doc, &s.usb, &mut command, &name).await.is_ok() {
+                if capture(&s.doc, &s.usb, &s.audio_ready, &mut command, &name).await.is_ok() {
                     *s.usb.lock().await = Input::new("off", "");
                     break;
                 }
@@ -164,10 +172,11 @@ mod tests {
     async fn capture_stream_eof_reconnect_and_disable() {
         let room = Mutex::new(json!({"audio":{}}));
         let usb = Mutex::new(Input::default());
+        let ready = tokio::sync::Notify::new();
         for id in ["first", "second"] {
             let mut command = Command::new("head");
             command.args(["-c", "4800", "/dev/zero"]);
-            let result = capture(&room, &usb, &mut command, id).await;
+            let result = capture(&room, &usb, &ready, &mut command, id).await;
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
             let input = usb.lock().await;
             assert_eq!(input.status()["device"], id);
@@ -177,7 +186,7 @@ mod tests {
         room.lock().await["audio"]["usbMic"] = json!(false);
         let mut command = Command::new("cat");
         command.arg("/dev/zero");
-        capture(&room, &usb, &mut command, "third").await.unwrap();
+        capture(&room, &usb, &ready, &mut command, "third").await.unwrap();
         assert_ne!(usb.lock().await.status()["device"], "third");
     }
 

@@ -37,6 +37,10 @@ async function main() {
         if (low < .8 || attack < .9 || release > .15) throw Error('Fast kicks merged into bass')
       }
       const fast = flowAudio()
+      const onsets = flowAudio()
+      const beat = {beatAt:1000,bands:{bass:.9}}
+      if (onsets(1048,beat,.9)[1] !== 1 || onsets(1100,beat,.9)[1] > .3 ||
+          onsets(1200,beat,.9)[1] > .1) throw Error('Delayed or repeated first-frame accent')
       for (let time=1000; time<4000; time+=300) {
         const clock = {beatAt:time, bands:{sub:.95, kick:.8}}
         const peak = fast(time, clock, .95)[1]
@@ -149,6 +153,67 @@ async function main() {
           throw Error('Camera silhouette cropped or stretched '+[side,top,bottom])
       }
       if (filled[4*(639*1280+880)+2] < 10 || gl.getError()) throw Error('Missing Iris overlay')
+      // Exercise the HDMI movie path even on desktop GPUs without ASTC.
+      // Stand in for the decoder with a known opaque texture and compare
+      // a wall of nine overlays against the normal color correction pass.
+      const screen = document.createElement('canvas')
+      const gpu = screen.getContext('webgl', {alpha:false, antialias:false})
+      const extension = gpu.getExtension.bind(gpu)
+      gpu.getExtension = name => name === 'WEBGL_compressed_texture_astc'
+        ? {COMPRESSED_RGBA_ASTC_8x8_KHR:0x93b7} : extension(name)
+      let uploads = 0, depthDraws = 0
+      const drawPanels = gpu.drawArrays.bind(gpu)
+      gpu.drawArrays = (...args) => {
+        if (gpu.isEnabled(gpu.DEPTH_TEST)) depthDraws++
+        drawPanels(...args)
+      }
+      gpu.compressedTexImage2D = (target,mip,format,w,h,border,bytes) => {
+        if (bytes.length !== 1280*720/4) throw Error('Bad HDMI frame size')
+        uploads++
+        gpu.texImage2D(target,0,gpu.RGBA,2,1,0,gpu.RGBA,gpu.UNSIGNED_BYTE,
+          new Uint8Array([84,25,122,255,40,170,54,255]))
+      }
+      const project = defaults()
+      project.transition.type = 'cut'
+      project.start = 0
+      project.assets = [{file:'1.mp4',tides:true}]
+      const layers = project.scenes[0].layers
+      layers.first = {source:'Warehouse grid',span:true,react:true}
+      project.surfaces[0].points = full
+      for (const [i,source] of ['1.mp4','Mercury pool','1.mp4','Resonance bath','Iris drive',
+          '1.mp4','Interactive','1.mp4','Iris Engine'].entries()) {
+        const id = 'overlay'+i
+        layers[id] = {source,react:true,cameraMode:'Body kaleid'}
+        project.surfaces.push({id,points:full.map(([x,y]) =>
+          [.03+(i%3+.69*x+.1*y)/3,.02+(Math.floor(i/3)+.8*y+.06*x)/3])})
+      }
+      const show = renderer(screen, () => 'test', null, null, true)
+      const savedFetch = window.fetch
+      try {
+        window.fetch = async () => ({ok:true,headers:{get:()=>82944000},body:{getReader() {
+          let done = false
+          return {read:async () => {
+            if (done) return {done:true}
+            done = true
+            return {value:new Uint8Array(82944000)}
+          }}
+        }}})
+        show(project,1000)
+        await new Promise(resolve => setTimeout(resolve,0))
+      } finally { window.fetch = savedFetch }
+      function composite() {
+        show(project,3000,0,.85,false,{motion,bands:{bass:.85,kick:.4}})
+        const pixels = new Uint8Array(1280*720*4)
+        gpu.readPixels(0,0,1280,720,gpu.RGBA,gpu.UNSIGNED_BYTE,pixels)
+        return pixels
+      }
+      const fastPanels = composite()
+      for (const surface of project.surfaces) surface.correction = [1,1,1,1]
+      const gradedPanels = composite()
+      if (depthDraws !== 10 || gpu.isEnabled(gpu.DEPTH_TEST)) throw Error('Incorrect opaque draw order')
+      if (uploads !== 1 || gpu.getError()) throw Error('HDMI panels failed to share the movie upload')
+      for (let i=0; i<fastPanels.length; i++)
+        if (Math.abs(fastPanels[i]-gradedPanels[i]) > 2) throw Error('Opaque panel pixel mismatch at '+i)
       // Freeze time and compare the fast HDMI fade with its two endpoints.
       Object.assign(b, {source:flowNames[0], react:false})
       p.scenes[1].layers.first = {...b, source:flowNames[1]}

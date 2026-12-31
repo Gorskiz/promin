@@ -612,7 +612,14 @@ fn stream_events(
     let feed = stream::unfold((s, key, None), move |(s, key, mut last)| async move {
         loop {
             if last.is_some() {
-                tokio::time::sleep(Duration::from_millis(24)).await;
+                // A USB period can arrive just after a monitor update. Wake
+                // the local output immediately, keeping Cast traffic paced.
+                let interval = Duration::from_millis(24);
+                if key.is_none() {
+                    let _ = tokio::time::timeout(interval, s.audio_ready.notified()).await;
+                } else {
+                    tokio::time::sleep(interval).await;
+                }
             }
             let (meter, _) = signals(&s, now()).await;
             let saved = s.doc.lock().await;
