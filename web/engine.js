@@ -277,7 +277,7 @@ export function program(gl, vertex, fragment, attributes) {
 // A contour atlas stores distance (0–64 pixels), reveal time and luminance.
 // Masks and spans use the original movie through the canvas compositor.
 function contourMap(s, b) {
-  if (!b || b.span || s.mask?.length || (s.shape && s.shape !== 'Quad')) return
+  if (!b || b.span || !plainQuad(s)) return
   const file = b.contour?.source === b.source && b.contour?.file
   if (/^\d+\.png$/.test(file)) return file
 }
@@ -386,7 +386,9 @@ function movingMesh(gl, mesh) {
 }
 
 const blackout = { source: 'Solid', color: '#000000' }
-const plainQuad = s => !s.mask?.length && (!s.shape || s.shape === 'Quad')
+// One or two handles are editing guides. Only a closed polygon can clip.
+const hasMask = s => s.mask?.length >= 3
+const plainQuad = s => !hasMask(s) && (!s.shape || s.shape === 'Quad')
 
 export function clipAreas(p, output, scene = p.scenes[p.active]) {
   const areas = new Map()
@@ -1001,7 +1003,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       && (!p.solo || p.solo === s.id) && scene.layers[s.id])
     if (visible.length !== 1) return false
     const s = visible[0]
-    if (s.blank || s.bendX || s.bendY || s.mesh || s.curves || s.mask?.length || s.correction ||
+    if (s.blank || s.bendX || s.bendY || s.mesh || s.curves || hasMask(s) || s.correction ||
         s.left || s.top || s.right || s.bottom || (s.shape && s.shape !== 'Quad')) return false
     const { layer: b, level } = reactiveLayer(scene.layers[s.id], clock, inputLevel)
     if (flowKey(b, p)) return false
@@ -1139,7 +1141,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         ctx.drawImage(el, ...(el.tile || []), ...fit(el, b, level))
     }
     ctx.restore()
-    if (s.mask?.length >= 3) {
+    if (hasMask(s)) {
       ctx.save()
       ctx.beginPath()
       s.mask.forEach(([x, y], i) => {

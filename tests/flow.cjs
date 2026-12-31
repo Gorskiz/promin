@@ -228,7 +228,11 @@ async function main() {
         gpu.readPixels(0,0,1280,720,gpu.RGBA,gpu.UNSIGNED_BYTE,pixels)
         return pixels
       }
+      // Unfinished mask guides have no enclosed area and must leave the
+      // live camera shader on the same path as an unmasked surface.
+      project.surfaces[7].mask = [[.01,.02],[.03,.04]]
       const fastPanels = composite()
+      project.surfaces[7].mask = []
       for (const surface of project.surfaces) surface.correction = [1,1,1,1]
       const gradedPanels = composite()
       if (depthDraws !== 10 || gpu.isEnabled(gpu.DEPTH_TEST)) throw Error('Incorrect opaque draw order')
