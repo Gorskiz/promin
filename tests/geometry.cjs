@@ -109,6 +109,43 @@ async function mobile() {
       return route.fulfill({ path: path.join(__dirname, '../web', file) })
     })
     await page.goto('http://mapping.test/')
+    // Both compositors should show the same pixels through angled windows
+    // as through a single full-wall quad, until a blank covers the seam.
+    for (const receiver of [false, true]) {
+      const frames = await page.evaluate(async receiver => {
+        const { defaults, renderer } = await import('./engine.js')
+        const { patterns } = await import('./patterns.js')
+        const canvas = document.createElement('canvas')
+        const draw = renderer(canvas, () => {}, receiver ? patterns : undefined)
+        const gl = canvas.getContext('webgl')
+        const p = defaults(), layers = p.scenes[0].layers
+        const box = (id, a, b) => ({ id, points: [[a, 0], [b, 0], [b, 1], [a, 1]] })
+        function frame(...surfaces) {
+          p.surfaces = surfaces
+          draw(p, p.start + 2000, 1)
+          return [200, 500, 640, 800, 1010].map(x => {
+            const pixel = new Uint8Array(4)
+            gl.readPixels(x, 360, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+            return [...pixel].slice(0, 3)
+          })
+        }
+        layers.first.span = true
+        layers.right = { ...layers.first }
+        layers.gap = { source: 'Aurora', color: '#ff0000' }
+        const left = box('first', 0, .6), right = box('right', .6, 1)
+        left.points[2][0] = right.points[3][0] = .4
+        const gap = { ...box('gap', .45, .55), blank: true }
+        return [
+          frame(box('first', 0, 1)), frame(left, right),
+          frame(left, right, gap), frame(gap, left, right),
+        ]
+      }, receiver)
+      const [wall, split, covered, lowered] = frames
+      assert.ok(wall[2].some(Boolean))
+      assert.deepEqual(split, wall)
+      assert.deepEqual(lowered, wall)
+      assert.deepEqual(covered, wall.map((pixel, i) => i === 2 ? [0, 0, 0] : pixel))
+    }
     await page.evaluate(async () => {
       const { mapTools } = await import('./map-tools.js')
       const { defaults, renderer } = await import('./engine.js')

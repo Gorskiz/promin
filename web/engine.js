@@ -325,10 +325,14 @@ function movingMesh(gl, mesh) {
   }
 }
 
+const blackout = { source: 'Solid', color: '#000000' }
+const plainQuad = s => !s.mask?.length && (!s.shape || s.shape === 'Quad')
+
 export function clipAreas(p, output, scene = p.scenes[p.active]) {
   const areas = new Map()
   for (const s of p.surfaces) {
     if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
+    if (s.blank) continue
     const b = scene.layers[s.id],
       file = b?.cast || b?.source
     if (contourMap(s, b) || !/^\d+\.(mp4|webm)$/.test(file)) continue
@@ -349,6 +353,7 @@ export function contourBounds(p, output) {
   let points
   for (const s of p.surfaces) {
     if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
+    if (s.blank) continue
     const b = p.scenes[p.active].layers[s.id]
     if (!b || (b.source === 'Solid' && b.color === '#000000' && !b.routes?.length)) continue
     if (points || !contourMap(s, b) || s.mesh || s.curves || s.bendX || s.bendY) return
@@ -376,6 +381,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
   const vertex = `
  attribute vec3 p;
  attribute vec2 uv;
+ uniform bool wallSpace;
+ varying mediump vec2 sampleAt;
  varying vec2 v;
  #ifdef DETAILS
  attribute vec3 nextPose;
@@ -392,7 +399,9 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
  }
  #endif
  void main(){
-   gl_Position=vec4((2.*p.x-1.)*p.z,(1.-2.*p.y)*p.z,0.,p.z);
+   float w=wallSpace?1.:p.z;
+   gl_Position=vec4((2.*p.x-1.)*w,(1.-2.*p.y)*w,0.,w);
+   sampleAt=wallSpace?p.xy:uv;
    v=uv;
    #ifdef DETAILS
    tween=nextPose;
@@ -405,6 +414,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
   const fragment =
     `precision mediump float; varying vec2 v;uniform sampler2D img;uniform float opacity;uniform vec4 edges;
  uniform bool multiply;
+ varying mediump vec2 sampleAt;
  uniform float bass;
  uniform vec2 picture;
  uniform vec4 crop;
@@ -451,7 +461,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
  }
  #endif
  void main(){
-   vec2 uv=v*crop.xy+crop.zw;
+   vec2 uv=sampleAt*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
    vec4 c=texture2D(img,uv*tile.xy+tile.zw);
    #ifdef WALL_PULSE
@@ -490,7 +500,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
   function compileMesh(prefix) {
     const programId = program(gl, prefix + vertex, prefix + fragment, ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
-    for (const name of ['picture','traceTime','crop','tile','bass','opacity','edges',
+    for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
                         'correction','edgeGamma','multiply','hit0','hit1','hit2'])
       locations[name] = gl.getUniformLocation(programId, name)
     return locations
@@ -828,7 +838,9 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
       ctx.lineTo(0, H)
       ctx.clip()
     }
-    if (b.span) {
+    // Plain quads sample the wall directly in the mesh shader. Keep shaped
+    // clips in local canvas coordinates so their masks follow the surface.
+    if (b.span && !plainQuad(s)) {
       const xs = s.points.map((a) => a[0]),
         ys = s.points.map((a) => a[1])
       ctx.scale(1 / (Math.max(...xs) - Math.min(...xs)), 1 / (Math.max(...ys) - Math.min(...ys)))
@@ -966,6 +978,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
       if (receiver) planClips(p, output, editing, next)
       for (const s of p.surfaces) {
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
+        if (s.blank) continue
         const b = next.layers[s.id]
         const atlas = contourMap(s, b)
         if (atlas) {
@@ -1033,11 +1046,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
       for (let i = 0; i < p.surfaces.length; i++) {
         const s = p.surfaces[i]
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
-        let raw = p.grid ? { source: 'Grid' } : scene.layers[s.id]
+        const blank = s.blank && !p.grid
+        let raw = p.grid ? { source: 'Grid' } : blank ? blackout : scene.layers[s.id]
         if (!raw) continue
         if (receiver && raw.source === 'Studio feed') raw = { source: 'Grid' }
         const { layer: b, level } = reactiveLayer(raw, clock, inputLevel)
-        const shared = takeover && !s.mask?.length && (!s.shape || s.shape === 'Quad')
+        const shared = takeover && !blank && plainQuad(s)
+        gl.uniform1i(uniforms.wallSpace, b.span && plainQuad(s) ? 1 : 0)
         const t = elapsed * (b.speed ?? 1)
         // Re-warp cached pixels every frame. During a drag spend less time
         // rasterizing animated patterns. Limit the cache to ~11 MiB per TV.
@@ -1051,9 +1066,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
         gl.uniform4f(tile, 1, 1, 0, 0)
         if (
           !isPattern(b.source) &&
-          !b.span &&
-          !s.mask?.length &&
-          (!s.shape || s.shape === 'Quad')
+          plainQuad(s)
         ) {
           // One hardware video upload for every surface sharing this clip.
           const atlas = contourMap(s, b)
@@ -1170,7 +1183,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds) {
           opacity,
           (b.opacity ?? 1) *
             (b.react && !reactiveMedia && !festive.includes(b.source) && !nyeNames.includes(b.source) && !b.target ? 0.25 + 0.75 * level : 1) *
-            Math.min(1, brightness),
+          (blank ? 1 : Math.min(1, brightness)),
         )
         gl.uniform4f(edges, s.left || 0, s.top || 0, s.right || 0, s.bottom || 0)
         let channels = s.correction || neutral
