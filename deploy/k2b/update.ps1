@@ -22,9 +22,17 @@ git archive -o "$local/k2.tar" $sha Cargo.toml Cargo.lock src web
 if ($LASTEXITCODE) { throw 'Archive failed' }
 tar.exe -xf "$local/k2.tar" -C $source
 if ($LASTEXITCODE) { throw 'Extract failed' }
-cargo build --manifest-path "$source/Cargo.toml" --locked --release --target aarch64-unknown-linux-musl
+# Give the application a revision-specific compiler input even when archived
+# sources have older timestamps than the shared Cargo cache.
+cargo rustc --manifest-path "$source/Cargo.toml" --locked --release --target aarch64-unknown-linux-musl --bin promin -- --cfg "promin_revision_$sha"
 if ($LASTEXITCODE) { throw 'Build failed' }
 $binary = "$env:CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/promin"
+$bytes = [Text.Encoding]::GetEncoding(28591)
+$image = $bytes.GetString([IO.File]::ReadAllBytes($binary))
+foreach ($file in 'engine.js','studio.js') {
+    $script = $bytes.GetString([IO.File]::ReadAllBytes("$source/web/$file"))
+    if (!$image.Contains($script)) { throw "Missing bundled $file for $sha" }
+}
 $hash = (Get-FileHash $binary).Hash.ToLowerInvariant()
 scp @options $binary "${target}:incoming"
 if ($LASTEXITCODE) { throw 'Transfer failed' }
