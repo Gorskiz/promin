@@ -86,9 +86,22 @@ function makeTexture(gl) {
   return tex
 }
 
+// Average opposite edges in display pixels so rotated boxes keep their
+// proportions. A spanned layer uses the whole output as its coordinate space.
+export function cameraAspect(s, displayAspect, span) {
+  if (span) return displayAspect
+  const [a,b,c,d] = s.points
+  const edge = (u,v) => Math.hypot((u[0]-v[0])*displayAspect, u[1]-v[1])
+  return Math.max(.05, Math.min(20, (edge(a,b)+edge(d,c))/Math.max(.00001,edge(a,d)+edge(b,c))))
+}
+function frameCamera(gl, uniform, aspect) {
+  // Keep radial geometry circular while fitting the entire 80 x 45 mask.
+  gl.uniform4f(uniform, 2*Math.max(1,aspect), 2*Math.max(1,1/aspect),
+    Math.max(1,aspect*H/W), Math.max(1,W/H/aspect))
+}
 // One shared context for library thumbnails and the shaped-mask fallback.
 let preview
-export function flowPreview(c, source, t, audio, time, motion) {
+export function flowPreview(c, source, t, audio, time, motion, aspect = W/H) {
   if (!preview) {
     const canvas = document.createElement('canvas')
     canvas.width = 480
@@ -105,11 +118,12 @@ export function flowPreview(c, source, t, audio, time, motion) {
   if (!programs.has(source)) {
     const pg = program(gl, 'attribute vec2 p; varying vec2 uv; void main(){uv=.5+p*vec2(.5,-.5);gl_Position=vec4(p,0.,1.);}',
       'precision mediump float; varying vec2 uv; uniform sampler2D img;' + flowShader(source) +
-      'void main(){gl_FragColor=vec4(flow(uv),1.);}', ['p'])
-    programs.set(source, { pg, score: gl.getUniformLocation(pg,'score') })
+      'void main(){gl_FragColor=vec4(flow(uv)*(1.+.22*score.z),1.);}', ['p'])
+    programs.set(source, { pg, score: gl.getUniformLocation(pg,'score'), framing: gl.getUniformLocation(pg,'framing') })
   }
-  const { pg, score } = programs.get(source)
+  const { pg, score, framing } = programs.get(source)
   gl.useProgram(pg)
+  if (framing) frameCamera(gl, framing, aspect)
   if (motion) {
     preview.uploadMask ??= silhouettes(gl, makeTexture(gl))
     preview.uploadMask(time, motion)
@@ -511,7 +525,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
    vec2 uv=sampleAt*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
    #ifdef FLOW
-   vec4 c=vec4(flow(uv),1.);
+   vec4 c=vec4(flow(uv)*(1.+.22*score.z),1.);
    #else
    vec4 c=texture2D(img,uv*tile.xy+tile.zw);
    #ifdef WALL_PULSE
@@ -556,13 +570,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const programId = program(gl, prefix + vertex, prefix + fragment(name), ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
     for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
-                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score'])
+                        'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing'])
       locations[name] = gl.getUniformLocation(programId, name)
     return locations
   }
   const normal = compileMesh('')
   const flows = new Map(), listen = flowAudio()
-  let audio, uploadMask
+  let audio, uploadMask, displayAspect
   let linkedMesh, detailEnabled = false
   try {
     linkedMesh = compileMesh('#define WALL_PULSE 1\n#define DETAILS 1\n')
@@ -926,7 +940,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   function loopPulse(b, level, p) {
     if (!b.react || b.routes?.length || !p.assets?.some(a => a.file === b.source && a.tides)) return level
     const [low, hit, air] = audio
-    return .41*low + .68*hit + .15*air
+    return .32*low + 1.6*hit + .18*air
   }
   function fit(el, b, level) {
     const w = el.tile?.[2] || el.videoWidth || el.naturalWidth,
@@ -1024,7 +1038,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     if (procedural) {
       const frame = loopFrame(b, t, level)
       if (frame !== true) {
-        paint(p, s, b, frame ? frame.index / loopRate : t, time, used, clock, level, false)
+        paint(p, s, b, frame ? frame.index / loopRate : t, time, used, clock, level, false, ctx)
         if (frame && (b.source !== 'Santa Shuffle' || santa?.naturalWidth)) {
           const { cache, index } = frame
           cache.last = index
@@ -1051,7 +1065,27 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     return true
   }
 
-  function paint(p, s, b, t, time, used, clock, level, upload = true) {
+  // Rasterize small animated panels above their projected pixel size. This
+  // avoids transferring an entire HD canvas for each tiny HDMI overlay.
+  const panels = new Map()
+  function panelContext(s, b) {
+    if (!hdmi || b.span || !plainQuad(s) || s.mesh || s.curves || s.bendX || s.bendY ||
+        !(b.source === 'Iris Engine' || b.source === 'Interactive')) return ctx
+    const [a,b1,c,d] = s.points
+    const edge = (u,v) => Math.hypot((u[0]-v[0])*W, (u[1]-v[1])*Math.max(H,canvas.clientHeight))
+    const size = Math.max(edge(a,b1),edge(b1,c),edge(c,d),edge(d,a))
+    if (size > 448) return ctx
+    const side = size <= 256 ? 384 : 672
+    if (!panels.has(side)) {
+      const tile = document.createElement('canvas')
+      tile.width = tile.height = side
+      const brush = tile.getContext('2d', {willReadFrequently:true})
+      brush.scale(side/W, side/H)
+      panels.set(side, brush)
+    }
+    return panels.get(side)
+  }
+  function paint(p, s, b, t, time, used, clock, level, upload = true, ctx = panelContext(s,b)) {
     ctx.clearRect(0, 0, W, H)
     ctx.save()
     if (s.shape === 'Ellipse') {
@@ -1076,8 +1110,13 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     }
     const key = flowKey(b, p)
     if (b.source === 'Interactive') {
-      if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || []))
+      const aspect = cameraAspect(s, displayAspect, b.span)
+      if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || [], aspect)) {
+        ctx.translate(W/2, H/2)
+        ctx.scale(Math.min(1, W/H/aspect), Math.min(1, aspect*H/W))
+        ctx.translate(-W/2, -H/2)
         drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
+      }
     } else if (key) flowPreview(ctx, key, t, b.react ? audio : [0,0,0])
     else if (isPattern(b.source)) {
       const beats =
@@ -1105,7 +1144,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       ctx.fill()
       ctx.restore()
     }
-    if (upload) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
+    if (upload) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas)
   }
   // A receiver gets a new immutable set of surfaces on each edit. Upload
   // all of its vertices together, then reuse the buffer until the next edit.
@@ -1174,6 +1213,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const mix = mixer(live ? p : null, time, clock)
     const steps = live && (p.fx?.length || p.pad) ? rackSteps(p, clock) : null
     audio = listen(time, clock, inputLevel)
+    displayAspect = canvas.clientHeight ? canvas.clientWidth / canvas.clientHeight : W/H
+    // The venue mic can sit near full scale throughout a track. Reserve
+    // most of the movement for transients instead of clipping the peaks.
+    if (clock.bands) inputLevel = Math.min(1, .36*audio[0] + .86*audio[1] + .1*audio[2])
     if (astc) planMovies(p, !live ? [] : mix ? [mix.from.scene, mix.to.scene] : [p.scenes[p.active]], output)
     let directFade = false
     if (hdmi) {
@@ -1341,6 +1384,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         gl.uniform4f(tile, 1, 1, 0, 0)
         if (key) {
           if (b.source === 'Interactive') {
+            frameCamera(gl, uniforms.framing, cameraAspect(s, displayAspect, b.span))
             uploadMask ??= silhouettes(gl, texture())
             uploadMask(time, clock.motion)
           }

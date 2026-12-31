@@ -614,6 +614,7 @@ function assignSource(b, file, cameraMode) {
   b.source = file
   if (cameraMode) {
     b.cameraMode = cameraMode
+    b.span = false
     openGroups.add('promin.create.Interactive camera')
   } else delete b.cameraMode
   delete b.cast
@@ -1000,7 +1001,7 @@ function sceneSet(label, names) {
       for (const name of missing) {
         const source = acidModes.includes(name) ? {source: 'Interactive', cameraMode: name} : {source: name}
         const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
-          ...source, color: '#ffffff', react: true, span: p.surfaces.length > 1,
+          ...source, color: '#ffffff', react: true, span: !source.cameraMode && p.surfaces.length > 1,
         }]))
         p.scenes.push({ name, layers })
       }

@@ -297,7 +297,7 @@ export function partyTools(api) {
       change(() => {
         for (const cameraMode of missing) {
           const layers = Object.fromEntries(p.surfaces.map(s => [s.id, {
-            source: 'Interactive', color: '#ffffff', cameraMode, react: true, span: p.surfaces.length > 1,
+            source: 'Interactive', color: '#ffffff', cameraMode, react: true, span: false,
           }]))
           p.scenes.push({ name: cameraMode, layers })
         }
@@ -317,7 +317,8 @@ export function cameraTools(api) {
       change(() => {
         const b = layer()
         b.source = 'Interactive'
-        b.react = false
+        b.span = false
+        b.react = true
         delete b.cast
         delete b.beats
         invalidate()

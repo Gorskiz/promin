@@ -35,7 +35,7 @@ function decode(data, time) {
   }
 }
 
-function particles(c, frames, time) {
+function particles(c, frames, time, bass) {
   c.lineCap = 'round'
   for (const f of frames) {
     const age = (time - f.time) / 1000
@@ -45,7 +45,7 @@ function particles(c, frames, time) {
     if (!count || age > 1) continue
     c.strokeStyle = ink(170 + f.id * 7, 82 - 35 * age)
     c.globalAlpha = (1 - age) ** 2 * (moving ? 1 : 0.48)
-    c.lineWidth = 5 - 3 * age
+    c.lineWidth = 5 - 3 * age + 5 * bass
     c.beginPath()
     for (let n = 0; n < count; n++) {
       const i = points[(Math.floor((n * points.length) / count) + f.id * 7) % points.length]
@@ -63,7 +63,7 @@ function particles(c, frames, time) {
 }
 
 // Sample concentric wave fronts on a mesh of horizontal water lines.
-function water(c, frames, time) {
+function water(c, frames, time, bass) {
   const drops = []
   for (const f of frames) {
     if (!f.moving.length || drops.length >= 7 || time - f.time >= 1200) continue
@@ -71,12 +71,12 @@ function water(c, frames, time) {
     const age = (time - f.time) / 1200
     drops.push({ x: xOf(i), y: yOf(i), r: age * 470, a: 31 * (1 - age) })
   }
-  c.lineWidth = 2.6
+  c.lineWidth = 2.6 + 3 * bass
   for (let y = 5; y < 720; y += 13) {
     c.strokeStyle = ink(177 + y * 0.07, 35 + 15 * Math.cos(y / 160))
     c.beginPath()
     for (let x = 0; x <= 1280; x += 10) {
-      let dy = 5 * Math.sin(x / 100 + y / 70 + time / 700)
+      let dy = (5 + 12 * bass) * Math.sin(x / 100 + y / 70 + time / 700)
       for (const d of drops) {
         const distance = Math.sqrt((x - d.x) ** 2 + (y - d.y) ** 2) - d.r
         if (Math.abs(distance) < 90)
@@ -88,21 +88,21 @@ function water(c, frames, time) {
   }
 }
 
-function trails(c, frames, time) {
+function trails(c, frames, time, bass) {
   c.lineCap = 'round'
   for (let n = frames.length - 1; n >= 0; n--) {
     if (n % 2) continue
     const f = frames[n],
       age = (time - f.time) / 1200
     c.globalAlpha = 0.88 * (1 - age) ** 2
-    c.lineWidth = 15 - 8 * age
+    c.lineWidth = 15 - 8 * age + 9 * bass
     c.strokeStyle = ink(time / 14 + age * 350, n ? 54 : 78)
     c.beginPath()
     for (let j = 0; j < f.cells.length; j++) {
       const i = f.cells[j],
         y = yOf(i)
       while (f.cells[j + 1] === f.cells[j] + 1 && f.cells[j + 1] % cols) j++
-      const dx = 80 * age * Math.sin(y / 90 + time / 480)
+      const dx = (80 * age + 26 * bass) * Math.sin(y / 90 + time / 480)
       c.moveTo(xOf(i) + dx - 1, y)
       c.lineTo(xOf(f.cells[j]) + dx + 1, y)
     }
@@ -111,7 +111,7 @@ function trails(c, frames, time) {
 }
 
 // Displace the flowing field toward the nearest clear space around each silhouette.
-function avoidance(c, f, time) {
+function avoidance(c, f, time, bass) {
   const directions = [
     [1, 0],
     [-1, 0],
@@ -123,7 +123,7 @@ function avoidance(c, f, time) {
     [-1, -1],
   ]
   c.lineCap = 'round'
-  c.lineWidth = 4
+  c.lineWidth = 4 + 4 * bass
   for (let y = 0; y < rows; y++) {
     c.strokeStyle = ink(160 + y * 2 + time / 80)
     c.beginPath()
@@ -161,21 +161,21 @@ function avoidance(c, f, time) {
   }
 }
 
-function geometry(c, frame, time) {
+function geometry(c, frame, time, bass) {
   if (!frame.cells.length) return
   const [lx, ly, rx, ry] = frame.hands
   const reach = Math.max(55, Math.hypot(rx - lx, ry - ly) / 2)
   const lift = Math.max(0, frame.y - (ly + ry) / 2)
   c.translate((lx + rx) / 2, (ly + ry) / 2)
   c.rotate(Math.atan2(ry - ly, rx - lx))
-  c.lineWidth = 3
+  c.lineWidth = 3 + 3 * bass
   for (let i = 0; i < 16; i++) {
     const phase = i / 16
     c.strokeStyle = ink(175 + phase * 125 + lift * 0.4, 78 - phase * 38)
     c.beginPath()
     for (let j = 0; j < 8; j++) {
       const a = (j * tau) / 8 + phase * (lift / 95 + Math.sin(time / 850))
-      const r = reach * (1 - phase * 0.92)
+      const r = reach * (1 - phase * 0.92) * (1 + .22 * bass)
       c.lineTo(r * Math.cos(a), r * Math.sin(a) * (0.35 + lift / 400))
     }
     c.closePath()
@@ -285,7 +285,7 @@ export function drawInteraction(c, p, time, clock, level = 0, reactive = true, m
   c.fillRect(0, 0, 1280, 720)
   c.globalCompositeOperation = 'lighter'
   const bands = reactive && clock.bands
-  const bass = reactive ? Math.min(1, Math.max(level, bands?.kick || 0, bands?.bass || 0)) : 0
+  const bass = reactive ? Math.min(1, Math.max(level, bands?.kick || 0, .35 * (bands?.bass || 0))) : 0
   const high = Math.max(bands?.hat || 0, bands?.high || 0)
   switch (mode) {
     case 'Aqua prism':
@@ -317,19 +317,19 @@ export function drawInteraction(c, p, time, clock, level = 0, reactive = true, m
       echo(c, frames, time, bass, high)
       break
     case 'Ripple water':
-      water(c, frames, time)
+      water(c, frames, time, bass)
       break
     case 'Dancer trails':
-      trails(c, frames, time)
+      trails(c, frames, time, bass)
       break
     case 'Avoidance':
-      avoidance(c, frames[0], time)
+      avoidance(c, frames[0], time, bass)
       break
     case 'Hand geometry':
-      geometry(c, frames[0], time)
+      geometry(c, frames[0], time, bass)
       break
     default:
-      particles(c, frames, time)
+      particles(c, frames, time, bass)
   }
   c.restore()
 }

@@ -76,8 +76,8 @@ export const acidCamera = {
     float row=floor(uv.y*24.);
     float offset=(.012+.09*hit)*sin(5.*row+4.*t);
     vec2 q=uv+vec2(offset,0.);
-    vec3 mask=texture2D(img,q).rgb;
-    float split=texture2D(img,q+vec2(.025+.055*low,0.)).r;
+    vec3 mask=bodyAt(q).rgb;
+    float split=bodyAt(q+vec2(.025+.055*low,0.)).r;
     float tape=sin(p.x*14.+p.y*10.-4.*t);
     float ink=smoothstep(.3,.65,mask.r);
     vec3 printInk=mix(vec3(.95,.008,.23),vec3(.92,1.,.14),ink);
@@ -88,7 +88,7 @@ export const acidCamera = {
     float a=atan(p.y,p.x+.001)+.23*sin(t);
     float r=length(p)*(.87-.14*low);
     float petal=abs(fract(a*1.27323954)-.5);
-    vec2 q=vec2(.5+(petal-.25)*1.45,abs(1.-mod(r+.17*sin(2.*t),2.)));
+    vec2 q=vec2(petal*2.,abs(1.-mod(r+.17*sin(2.*t),2.)));
     vec3 m=texture2D(img,q).rgb;
     float seam=beam(35.*(petal-.31-.09*hit));
     vec3 dye=mix(vec3(.52,.015,1.),vec3(.02,1.,.8),m.r);
@@ -96,8 +96,9 @@ export const acidCamera = {
       +vec3(.96,.18,.48)*beam(7.*sin(r*17.-4.*t))*(.47+hit); `,
 
   'Rave press': `
-    vec2 grid=uv*vec2(64.,36.);
-    vec3 m=texture2D(img,(floor(grid)+.5)/vec2(64.,36.)).rgb;
+    vec2 cells=framing.xy*18.;
+    vec2 grid=uv*cells;
+    vec3 m=bodyAt((floor(grid)+.5)/cells).rgb;
     float ripple=sin(length(p)*12.-4.*t);
     float radius=.14+.055*ripple+.24*m.r+.12*low+.055*hit;
     float disc=1.-smoothstep(radius-.05,radius,length(fract(grid)-.5));
@@ -105,7 +106,7 @@ export const acidCamera = {
     return disc*(mix(dye,vec3(.89,1.,.14),m.r)*(.88+.4*air)+.37*m.b); `,
 
   'Voltage fence': `
-    vec3 m=texture2D(img,uv).rgb;
+    vec3 m=bodyAt(uv).rgb;
     float wave=sin(10.*p.y+3.*t)+.4*sin(24.*p.y-5.*t);
     float v=p.x*22.+wave*(.45+low+2.*m.r)+m.r*(2.+hit);
     float gate=beam(6.*cos(v));
@@ -116,9 +117,9 @@ export const acidCamera = {
 
   'Afterburn': `
     float drift=(.04+.1*low)*sin(7.*p.x+2.*t);
-    float now=texture2D(img,uv).r;
-    float tail=texture2D(img,uv+vec2(drift,.08+.09*hit)).g;
-    float ash=texture2D(img,uv+vec2(-drift,.18+.16*low)).b;
+    float now=bodyAt(uv).r;
+    float tail=bodyAt(uv+vec2(drift,.08+.09*hit)).g;
+    float ash=bodyAt(uv+vec2(-drift,.18+.16*low)).b;
     float flame=sin(15.*p.x+3.*sin(6.*p.y+3.*t)+t);
     float coal=beam(8.*(p.y-.76-.16*flame+.26*low));
     vec3 fire=vec3(1.,.085,.006)*(tail+.65*ash+coal+.11*(1.+flame));

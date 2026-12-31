@@ -100,7 +100,7 @@ async function cameraTests({ cameraTools, readMotion }) {
   })
   Object.defineProperty(global, 'performance', { configurable: true, value: { now: () => now } })
   const buttons = new Map()
-  const layer = { source: 'Grid' }
+  const layer = { source: 'Grid', span: true }
   const api = {
     p: {},
     layer: () => layer,
@@ -123,6 +123,8 @@ async function cameraTests({ cameraTools, readMotion }) {
   api.ui()
   buttons.get('Interactive projection')()
   assert.equal(layer.source, 'Interactive')
+  assert.equal(layer.span, false)
+  assert.equal(layer.react, true)
   assert.equal(requests, 0)
   assert.equal(readMotion(), null)
   const pending = buttons.get('Start camera')()
@@ -183,7 +185,7 @@ async function pixelsTest(packets) {
     const page = await browser.newPage()
     const result = await page.evaluate(
       async ({ renderer, packets }) => {
-        const { drawInteraction, modes, partyModes } = await import(renderer)
+        const { drawInteraction, modes } = await import(renderer)
         const canvas = document.createElement('canvas')
         canvas.width = 1280
         canvas.height = 720
@@ -216,18 +218,15 @@ async function pixelsTest(packets) {
           const loud = { kick: 1, hat: .8 }
           const pump = render(first, 1000, loud)
           const muted = render(first, 1000, loud, false)
-          results.push({ mode, a, repeat, b, cleared, stale, blank, quiet, bad,
-            party: partyModes.includes(mode), pump, muted })
+          results.push({ mode, a, repeat, b, cleared, stale, blank, quiet, bad, pump, muted })
         }
         return results
       },
       { renderer, packets },
     )
-    for (const { mode, a, repeat, b, cleared, stale, blank, quiet, bad, party, pump, muted } of result) {
-      if (party) {
-        assert.notEqual(pump.sum, a.sum, mode)
-        assert.deepEqual(muted, a, mode)
-      }
+    for (const { mode, a, repeat, b, cleared, stale, blank, quiet, bad, pump, muted } of result) {
+      assert.notEqual(pump.sum, a.sum, mode)
+      assert.deepEqual(muted, a, mode)
       assert(a.lit > 100, mode)
       assert.deepEqual(a, repeat, mode)
       assert.notEqual(b.sum, a.sum, mode)

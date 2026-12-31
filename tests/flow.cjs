@@ -19,8 +19,16 @@ async function main() {
     })
     await page.goto('http://promin.test/')
     const sheet = await page.evaluate(async capture => {
-      const { renderer, defaults, full } = await import('./engine.js')
+      const { renderer, defaults, full, cameraAspect } = await import('./engine.js')
+      const square = {points:[[.4,.1],[.4,.3],[.25,.3],[.25,.1]]}
+      if (Math.abs(cameraAspect(square,4/3,false)-1) > .0001 || cameraAspect(square,4/3,true) !== 4/3)
+        throw Error('Rotated square or wall aspect incorrect')
       const { flowNames, flowAudio } = await import('./flow.js')
+      const venue = flowAudio()
+      const venueHit = (time,kick) => venue(time,{bands:{bass:.84,kick}},.84)[1]
+      for (let t=0; t<3000; t+=33) venueHit(t,.18)
+      if (venueHit(3030,.18) > .1 || venueHit(3063,.4) < .9)
+        throw Error('Kick masked by sustained room volume')
       // Eight kicks at 160 BPM over a sustained bass line.
       const listen = flowAudio()
       for (let beat = 0; beat < 8; beat++) {
@@ -111,6 +119,36 @@ async function main() {
         }
         n++
       }
+      // Fit the same entire camera mask into two different sized squares.
+      // Include an animated canvas overlay to exercise the HDMI panel path.
+      const panel = defaults()
+      panel.start = 0
+      panel.transition.type = 'cut'
+      panel.surfaces = [144,288,160].map((side,i) => {
+        const id = 'panel'+i
+        panel.scenes[0].layers[id] = i === 2 ? {source:'Iris Engine'} :
+          {source:'Interactive', cameraMode:'Velvet eclipse', span:false, speed:0}
+        return {id, points:full.map(([x,y]) => [(400*i+side*x)/1280,side*y/720])}
+      })
+      function smallPanels(mask) {
+        draw(panel,mask.length ? 19000 : 18000,0,0,false,{motion:mask})
+        const bytes = new Uint8Array(1280*720*4)
+        gl.readPixels(0,0,1280,720,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
+        return bytes
+      }
+      const empty = smallPanels([]), filled = smallPanels(motion)
+      for (const [left,side] of [[0,144],[400,288]]) {
+        let top = side, bottom = 0
+        for (let y=0; y<side; y++) {
+          const j = 4*((719-y)*1280+left+side/2)
+          if (Math.abs(empty[j]-filled[j]) < 12) continue
+          top = Math.min(top,y)
+          bottom = y
+        }
+        if (top/side < .23 || top/side > .35 || bottom/side < .75 || bottom/side > .81)
+          throw Error('Camera silhouette cropped or stretched '+[side,top,bottom])
+      }
+      if (filled[4*(639*1280+880)+2] < 10 || gl.getError()) throw Error('Missing Iris overlay')
       // Freeze time and compare the fast HDMI fade with its two endpoints.
       Object.assign(b, {source:flowNames[0], react:false})
       p.scenes[1].layers.first = {...b, source:flowNames[1]}
