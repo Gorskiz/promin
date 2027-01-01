@@ -11,13 +11,22 @@ const sub = (a, b) => a.map((v, i) => v - b[i]),
   }
 const cross = ([a, b, c], [x, y, z]) => [b * z - c * y, c * x - a * z, a * y - b * x]
 const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k)
-function sculpture(kind, n, twist) {
-  const data = []
+// Largest sculpture is the atom, three tubes and a six-sided crystal.
+const capacity = (3 * 68 * 9 * 6 + 36 * 3) * 6
+function* sculpture(kind, n, twist, data) {
+  let cursor = 0
+  function vertex(p, normal) {
+    data.set(p, cursor)
+    if (normal) data.set(normal, cursor + 3)
+    cursor += 6
+  }
   function tri(a, b, c) {
     const N = unit(cross(sub(b, a), sub(c, a)))
-    data.push(...a, ...N, ...b, ...N, ...c, ...N)
+    vertex(a, N)
+    vertex(b, N)
+    vertex(c, N)
   }
-  function tube(path, w, steps, sides, flat = false) {
+  function* tube(path, w, steps, sides, flat = false) {
     let last
     for (let i = 0; i <= steps; i++) {
       const t = (i / steps) * TAU,
@@ -41,10 +50,18 @@ function sculpture(kind, n, twist) {
             const [m, l, o, h] = v.map((x) => x.slice(0, 3))
             tri(m, l, o)
             tri(m, o, h)
-          } else data.push(...v[0], ...v[1], ...v[2], ...v[0], ...v[2], ...v[3])
+          } else {
+            vertex(v[0])
+            vertex(v[1])
+            vertex(v[2])
+            vertex(v[0])
+            vertex(v[2])
+            vertex(v[3])
+          }
         }
       }
       last = row
+      if (i % 3 === 2) yield
     }
   }
   function crystal(r, h, k, cut) {
@@ -65,7 +82,7 @@ function sculpture(kind, n, twist) {
   }
   if (kind === 0) {
     const m = n % 2 ? 3 : 5
-    tube(
+    yield* tube(
       (t) => {
         const r = 0.58 + 0.23 * cos(m * t)
         return [r * cos(2 * t), r * sin(2 * t), 0.34 * sin(m * t)]
@@ -77,7 +94,7 @@ function sculpture(kind, n, twist) {
   } else if (kind === 1) {
     crystal(0.68, 0.69, n, 0.71)
     for (let j = 0; j < 2; j++)
-      tube(
+      yield* tube(
         (t) => [0.9 * cos(t), 0.9 * sin(t) * 0.65, 0.68 * sin(t) * (j ? 1 : -1)],
         () => 0.044,
         68,
@@ -86,7 +103,7 @@ function sculpture(kind, n, twist) {
       )
   } else if (kind === 2) {
     const k = n + 2
-    tube(
+    yield* tube(
       (t) => {
         const r = 0.56 + 0.266 * cos(k * t)
         return [r * cos(t), r * sin(t), 0.25 * sin(k * t)]
@@ -99,7 +116,7 @@ function sculpture(kind, n, twist) {
   } else if (kind === 3) {
     for (let i = 0; i < 3; i++) {
       const a = (i * TAU) / 3
-      tube(
+      yield* tube(
         (t) => {
           const x = 0.8 * cos(t),
             y = 0.36 * sin(t)
@@ -113,7 +130,7 @@ function sculpture(kind, n, twist) {
     crystal(0.285, 0.34, 6, 0.65)
   } else if (kind === 4) {
     for (const q of [-1, 1]) {
-      tube(
+      yield* tube(
         (t) => {
           const r = 0.62 + q * 0.13 * sin(n * t)
           return [r * cos(t), r * sin(t), q * 0.255 * cos(n * t)]
@@ -142,7 +159,7 @@ function sculpture(kind, n, twist) {
     }
     crystal(0.37, 0.65, m, 0.81)
   }
-  return new Float32Array(data)
+  return cursor
 }
 
 const common = `
@@ -275,16 +292,16 @@ export function chromaClock() {
   }
 }
 
-function nextScene(previous) {
+function* nextScene(previous, data) {
   const random = Math.random
   const pick = (count, old) =>
     old == null ? floor(random() * count) : (old + 1 + floor(random() * (count - 1))) % count
   const kind = pick(6, previous?.kind)
   const mirrors = 10 + pick(6, previous && previous.mirrors - 10)
-  const mesh = sculpture(kind, 4 + pick(5), 1 + pick(4))
+  const length = yield* sculpture(kind, 4 + pick(5), 1 + pick(4), data)
   return {
     kind,
-    mesh,
+    length,
     mirrors,
     motif: pick(5, previous?.motif),
     hue: ((previous?.hue ?? random()) + 0.17 + random() * 0.66) % 1,
@@ -366,10 +383,12 @@ export function chromaRenderer(gl, program) {
     gl.bufferData(gl.ARRAY_BUFFER, floats * 4, gl.DYNAMIC_DRAW)
     return id
   }
-  // Largest sculpture is the atom, three tubes and a six-sided crystal.
   const wedge = buffer(6),
     fan = buffer(32 * 4),
-    solid = buffer((3 * 68 * 9 * 6 + 36 * 3) * 6)
+    solid = buffer(capacity)
+  const data = new Float32Array(capacity)
+  let build = nextScene(null, data),
+    ready
   const chamber = new Float32Array(8),
     cut = new Float32Array(8)
   let scene, layout
@@ -380,10 +399,16 @@ export function chromaRenderer(gl, program) {
   }
   return (time, audio, aspect, width, height, target = null) => {
     const { motion: t, change, fade } = clock(time, audio[1], scene)
+    // Build three rows per frame while the last sculpture lives on the GPU.
+    // Drain the generator synchronously only at startup or after a time jump.
+    if (!ready) ready = build.next().value
     if (!scene || change) {
-      scene = nextScene(scene)
+      while (!ready) ready = build.next().value
+      scene = ready
       scene.origin = t
-      upload(solid, scene.mesh)
+      upload(solid, data.subarray(0, scene.length))
+      build = nextScene(scene, data)
+      ready = undefined
     }
     const s = scene,
       n = s.mirrors,
@@ -476,7 +501,7 @@ export function chromaRenderer(gl, program) {
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12)
     gl.clear(gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
-    gl.drawArrays(gl.TRIANGLES, 0, s.mesh.length / 6)
+    gl.drawArrays(gl.TRIANGLES, 0, s.length / 6)
     gl.disable(gl.DEPTH_TEST)
   }
 }

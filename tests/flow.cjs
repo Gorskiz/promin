@@ -117,6 +117,15 @@ async function main() {
           let last = quiet
           for (let i=1; i<=6; i++) {
             const boundary = 3200+i*35000
+            // Cover both normal incremental preparation and a seek that
+            // needs the remaining geometry immediately.
+            if (i===1) {
+              for (let j=1; j<=90; j++) {
+                time+=100
+                p.start=time-(3200+j*100)
+                draw(p,time,0,0,false,{bands:{bass:0,kick:0}})
+              }
+            }
             frame(0,0,[],boundary)
             frame(0,0,[],boundary+2100)
             const wall = frame(0,0,[],boundary+5000)
