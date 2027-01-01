@@ -96,7 +96,25 @@ async function main() {
           for (let i = 0; i < a.length; i++) delta += Math.abs(a[i]-b[i])
           return delta / a.length
         }
+        // Zero picks the next distinct sculpture on every Chroma transition.
+        const random = Math.random
+        if (name === 'Chroma') Math.random = () => 0
         const quiet = frame(0,0), loud = frame(.92,.45)
+        if (name === 'Chroma') {
+          let last = quiet
+          for (let i=1; i<=6; i++) {
+            const boundary = 3200+i*7000
+            frame(0,0,[],boundary)
+            const wall = frame(0,0,[],boundary+1500)
+            if (difference(last,wall)<8) throw Error('Static Chroma sculpture')
+            b.span = false
+            const mapped = frame(0,0,[],boundary+1500)
+            if (difference(wall,mapped)>3) throw Error('Chroma mapping differs from HDMI')
+            b.span = true
+            last = wall
+          }
+          Math.random = random
+        }
         if (difference(quiet,loud) < 1) throw Error(name+' did not respond to audio')
         if (name === 'Prism descent') {
           for (const ms of [8000, 60000, 3600000, 7200000]) {

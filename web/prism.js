@@ -1,3 +1,5 @@
+import { chromaName } from './chroma.js'
+
 // A moving camera passes through a succession of hinged, cut-glass irises.
 // Ring identity stays fixed as it approaches. Only distant rings are born,
 // and the near ones leave the frustum before their geometry is recycled.
@@ -6,7 +8,7 @@ export const prismName = 'Prism descent'
 export function prismWall(p, output) {
   const scene = p.scenes[p.active], wall = p.surfaces[0]
   const layer = wall && scene.layers[wall.id]
-  if (!layer || ![prismName, 'Crystal orbit'].includes(layer.source) ||
+  if (!layer || ![prismName, chromaName, 'Crystal orbit'].includes(layer.source) ||
       !layer.span || layer.routes?.length || (layer.opacity ?? 1) !== 1 ||
       scene.relay || scene.wallPulse || p.solo || p.grid || p.mix || p.fx?.length ||
       wall.blank || wall.hidden || (wall.output && wall.output !== output) ||

@@ -1,5 +1,6 @@
 import { acid, acidCamera } from './acid.js'
 import { prismName } from './prism.js'
+import { chromaName } from './chroma.js'
 
 // Each piece is a single pass on the projection mesh. Time wraps at ten
 // revolutions, so fractional rates in tenths stay continuous at midnight.
@@ -72,6 +73,7 @@ const scores = {
   'Crystal orbit': `
     return kaleidoscope((uv-.5)*framing.xy,low,hit,air); `,
   [prismName]: 'return texture2D(img,vec2(uv.x,1.-uv.y)).rgb;',
+  [chromaName]: 'return texture2D(img,vec2(uv.x,1.-uv.y)).rgb;',
 }
 export const flowNames = Object.keys(scores)
 
