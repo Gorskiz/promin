@@ -168,9 +168,17 @@ uniform vec3 audio;
 uniform vec4 phase;
 uniform sampler2D lightmap;
 float glow(float x){return 1./(1.+x*x);}
+const vec3 garnet=vec3(.98,.055,.095);
+const vec3 violet=vec3(.41,.10,.98);
+const vec3 pine=vec3(.012,.36,.204);
 vec3 dye(float h){
-  vec3 c=.5+.5*cos(6.283185*(h+vec3(0.,-.333,.333)));
-  return .009+1.18*c*c;
+  float v=smoothstep(.12,.88,.5+.5*cos(6.283185*h));
+  return mix(garnet,violet,v);
+}
+// Roll off highlights by their strongest channel. This keeps overlapping
+// reflections saturated even when a kick and a cymbal hit together.
+vec3 soften(vec3 c){
+  return c*(.79/(.67+max(c.r,max(c.g,c.b))));
 }`
 
 const field =
@@ -210,13 +218,15 @@ void main(){
     vec3 hue=dye(tint+wave.w*float(j)+dist*.47+.11*stripe);
     float s=.5+.5*stripe;
     col+=shape.w*(hue*(1.15*s*s*s*s+.63*glow(7.*stripe))+
-      (hue+.46)*glow(80.*dist)*(1.+.55*audio.z));
+      (hue+.26*violet)*glow(80.*dist)*(.86+.34*audio.z));
     z=(z-vec2(.18,.064))*pattern.w;
   }
-  col=col*(.42+.84*smoothstep(.32,1.48,r))/(.86+.44*col);
+  col*=.16+.84*smoothstep(.48,1.53,r);
+  // Confine the green to fine moving contours between the larger petals.
+  col=mix(col,pine,glow(9.*band));
   float ring=sin(12.*r-phase.w);
   vec3 ripple=dye(.12*r+wave.z)*(.26+.64*glow(5.*ring));
-  gl_FragColor=vec4(mix(ripple,col,phase.z),1.);
+  gl_FragColor=vec4(soften(mix(ripple,col,phase.z)),1.);
 }`
 
 // Light the mesh once per vertex. Preserve sharp highlights and sample the
@@ -239,8 +249,8 @@ void main(){
   vec3 base=dye(phase.y+.18*P.y+.1*ray.x);
   float key=max(0.,dot(n,normalize(vec3(-.45,.8,.9))));
   float spec=pow(max(0.,dot(ray,normalize(vec3(-.5,.8,.75)))),21.);
-  vec3 c=base*(.1+.55*key)+vec3(1.,.87,.68)*spec+rim*rim*(dye(phase.y+.5)+.56);
-  light=vec4(c,.34+.69*key)*(.92+.2*audio.y);
+  vec3 c=base*(.08+.92*key)+garnet*spec+rim*rim*dye(phase.y+.5)*1.48;
+  light=vec4(c,.35+.72*key)*(.9+.16*audio.y);
 }`
 const glass =
   common +
@@ -252,9 +262,9 @@ void main(){
   float x=.51+.44*ray.x;
   vec2 uv=vec2(x,x*atlas.w*(.5+.47*ray.y))*atlas.xy+atlas.z*atlas.xy;
   vec3 c=light.rgb+light.a*texture2D(lightmap,uv).rgb;
-  c+=vec3(1.,.87,.68)*.79*glow(17.*(ray.y+.24-.39*ray.x));
-  c+=vec3(.68,.91,1.)*glow(41.*(ray.x+.58))*(.52+.45*audio.z);
-  gl_FragColor=vec4(c,1.);
+  c+=vec3(1.,.17,.29)*glow(17.*(ray.y+.24-.39*ray.x));
+  c+=vec3(.56,.23,1.)*glow(35.*(ray.x+.58))*(.72+.42*audio.z);
+  gl_FragColor=vec4(soften(c),1.);
 }`
 
 // Accumulate speed rather than multiplying the entire timeline by a kick.

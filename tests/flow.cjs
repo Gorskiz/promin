@@ -95,10 +95,10 @@ async function main() {
         b.cameraMode = name
         let time = 10000 + n * 20000
         // Reset the envelopes between samples while holding visual phase fixed.
-        function frame(bass, kick, mask = motion, phase = 3200) {
+        function frame(bass, kick, mask = motion, phase = 3200, hat = 0) {
           time += 1000
           p.start = time - phase
-          draw(p,time,0,bass,false,{ motion:mask, bands:{bass,kick} })
+          draw(p,time,0,bass,false,{ motion:mask, bands:{bass,kick,hat} })
           const bytes = new Uint8Array(canvas.width*canvas.height*4)
           gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
           if (gl.getError() !== gl.NO_ERROR) throw Error(name+' GL error')
@@ -114,6 +114,12 @@ async function main() {
         if (name === 'Chroma') Math.random = () => 0
         const quiet = frame(0,0), loud = frame(.92,.45)
         if (name === 'Chroma') {
+          function checkHighlights(pixels) {
+            for (let j=0; j<pixels.length; j+=4) {
+              if (pixels[j]>202 || pixels[j+1]>90 || pixels[j+2]>202)
+                throw Error('Chroma exceeded its low-light palette')
+            }
+          }
           let last = quiet
           for (let i=1; i<=6; i++) {
             const boundary = 3200+i*35000
@@ -127,7 +133,8 @@ async function main() {
               }
             }
             frame(0,0,[],boundary)
-            frame(0,0,[],boundary+2100)
+            checkHighlights(frame(1,1,[],boundary+2100,1))
+            checkHighlights(frame(1,1,[],boundary+5000,1))
             const wall = frame(0,0,[],boundary+5000)
             if (difference(last,wall)<8) throw Error('Static Chroma sculpture')
             b.span = false
@@ -137,6 +144,12 @@ async function main() {
             last = wall
           }
           Math.random = random
+          const { softwarePrism } = await import('./prism.js')
+          const fallback = document.createElement('canvas')
+          softwarePrism(fallback)(p,p.start+5000,0,1,false,{bands:{bass:1,kick:1,hat:1}})
+          const pixels = fallback.getContext('2d').getImageData(0,0,fallback.width,fallback.height).data
+          checkHighlights(pixels)
+          if (!pixels.some((v,i)=>i%4!==3 && v>50)) throw Error('Chroma fallback blank')
         }
         if (difference(quiet,loud) < 1) throw Error(name+' did not respond to audio')
         if (name === 'Prism descent') {

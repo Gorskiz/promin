@@ -225,13 +225,21 @@ export function softwarePrism(canvas) {
     for (let i=0;i<vertices.length;i+=33) order.push(i)
     order.sort((a,b) => depth(b)-depth(a))
     const brightness = clamp(room.intensity ?? 1)
+    const chroma = layer.source === chromaName
     const gain = 126*brightness
     ctx.save()
     ctx.translate(width/2,height/2)
-    ctx.strokeStyle = 'rgba(160,215,255,'+(.44*brightness)+')'
+    ctx.strokeStyle = chroma ? 'rgba(4,68,39,'+(.48*brightness)+')' :
+      'rgba(160,215,255,'+(.44*brightness)+')'
     for (const i of order) {
       const channel = n => Math.round(gain*(vertices[i+n]+vertices[i+n+11]+vertices[i+n+22]))
-      ctx.fillStyle = 'rgb('+channel(3)+','+channel(4)+','+channel(5)+')'
+      const r=channel(3), g=channel(4), b=channel(5)
+      if (chroma) {
+        // Keep the same low light level if the HDMI renderer falls back.
+        const scale = 176/(145+max(r,g,b))
+        ctx.fillStyle = 'rgb('+Math.round(scale*max(r,.44*b))+','+
+          Math.round(scale*.21*g)+','+Math.round(scale*max(b,.1*r))+')'
+      } else ctx.fillStyle = 'rgb('+r+','+g+','+b+')'
       ctx.beginPath()
       for (let j=i;j<i+33;j+=11) {
         const f = size/(2*vertices[j+2])
