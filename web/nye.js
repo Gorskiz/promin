@@ -445,18 +445,3 @@ export function drawNYE(c, source, t, energy = 0, ink = '#82b0ff') {
   scene(c, fract(t / 8) * tau, energy, ink)
   c.restore()
 }
-
-// The kiosk uses this same module as a worker for the relay's small
-// animated accent. Pass only a clock, scalar energy and the tile size.
-if (typeof DedicatedWorkerGlobalScope !== 'undefined' && self instanceof DedicatedWorkerGlobalScope) {
-  let brush
-  self.onmessage = ({data:{source, t, level, color, width, height}}) => {
-    if (brush?.canvas.width !== width || brush.canvas.height !== height) {
-      brush = surface(width, height)
-      brush.scale(width/1280, height/720)
-    }
-    drawNYE(brush, source, t, level, color)
-    const pixels = brush.getImageData(0,0,width,height).data
-    self.postMessage({source,t,width,height,pixels}, [pixels.buffer])
-  }
-}

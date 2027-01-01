@@ -113,6 +113,17 @@ const url = process.env.PROMIN_TEST_URL
     p.scenes[0].layers.s = {source:'Solid'}
     await save()
     await page.waitForFunction(() => window.accentFrames >= 3)
+    // Feed a synthetic silhouette into the Avoidance slot on turn six.
+    p.start = Date.now()-53000
+    await save()
+    await page.waitForFunction(start => Date.now()-start > 53350, p.start)
+    await page.evaluate(() => { window.accentFrames = 0 })
+    for (let i=0; i<6; i++) {
+      await fetch(url+'preview', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({motion:[1,i,40,20,30,20,50,20,...Array(450).fill(257)]})})
+      await page.waitForTimeout(75)
+    }
+    await page.waitForFunction(() => window.accentFrames >= 2)
     assert.equal(await page.evaluate(() => document.querySelector('#screen').getContext('webgl').getError()),0)
     assert.deepEqual(errors, [])
     console.log('HDMI photo mapping, video playback and blackout passed')

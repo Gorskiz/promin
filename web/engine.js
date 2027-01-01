@@ -395,6 +395,35 @@ const plainQuad = s => !hasMask(s) && (!s.shape || s.shape === 'Quad')
 const relayLayer = Symbol('relayLayer')
 const relaySlide = Symbol('relaySlide')
 const relayCanvas = Symbol('relayCanvas')
+function paintCamera(ctx, aspect, p, time, clock, level, b) {
+  ctx.save()
+  ctx.translate(W/2, H/2)
+  ctx.scale(Math.min(1, W/H/aspect), Math.min(1, aspect*H/W))
+  ctx.translate(-W/2, -H/2)
+  drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
+  ctx.restore()
+}
+
+// The relay worker sees only numeric cues and the low-resolution motion mask.
+if (typeof DedicatedWorkerGlobalScope !== 'undefined' && self instanceof DedicatedWorkerGlobalScope) {
+  let brush
+  self.onmessage = ({data:{layer,t,time,level,width,height,aspect,clock}}) => {
+    if (brush?.canvas.width !== width || brush.canvas.height !== height) {
+      brush = new OffscreenCanvas(width,height).getContext('2d',{willReadFrequently:true})
+      brush.scale(width/W,height/H)
+    }
+    brush.save()
+    if (layer.cameraMode) {
+      brush.fillStyle = '#030611'
+      brush.fillRect(0,0,W,H)
+      paintCamera(brush,aspect,{},time,clock,level,layer)
+    } else pattern(brush,layer,t,0,time,'',false,level)
+    brush.restore()
+    const pixels = brush.getImageData(0,0,width,height).data
+    self.postMessage({source:layer.source,mode:layer.cameraMode,t,width,height,pixels},[pixels.buffer])
+  }
+}
+
 const relayDeck = liveFlowNames.flatMap((mode,i) => [flowNames[i],mode].filter(Boolean))
 const accents = [...modes.filter(name => !liveFlowNames.includes(name)), ...nyeNames,
   'Prism','Orbit','Contour','Aurora', ...festive]
@@ -1162,12 +1191,12 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   // Never queue stale frames behind an expensive vector effect. Camera
   // tracking and the live beat uniforms continue on the display thread.
   let accentWorker, busy = false, accentFrame
-  function paintAccent(s, b, t, level) {
-    if (!hdmi || !b[relayCanvas] || !nyeNames.includes(b.source) || accentWorker === null ||
+  function paintAccent(s, b, t, time, clock, level) {
+    if (!hdmi || !b[relayCanvas] || b.source === 'Santa Shuffle' || accentWorker === null ||
         typeof OffscreenCanvas === 'undefined' || typeof Worker === 'undefined') return false
     if (!accentWorker) {
       try {
-        accentWorker = new Worker(new URL('./nye.js', import.meta.url), {type:'module'})
+        accentWorker = new Worker(import.meta.url, {type:'module'})
       } catch {
         accentWorker = null
         return false
@@ -1182,10 +1211,12 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const {width,height} = panelContext(s,b).canvas
     if (!busy) {
       busy = true
-      accentWorker.postMessage({source:b.source, color:b.color, t, level, width, height})
+      accentWorker.postMessage({layer:b, t, time, level, width, height,
+        aspect:cameraAspect(s,displayAspect,false),
+        clock:b.cameraMode ? {motion:clock.motion, bands:clock.bands} : null})
     }
     const f = accentFrame
-    if (!f || f.source !== b.source || f.width !== width || f.height !== height ||
+    if (!f || f.source !== b.source || f.mode !== b.cameraMode || f.width !== width || f.height !== height ||
         t < f.t || t-f.t > .2) return false
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,f.pixels)
     return true
@@ -1221,10 +1252,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         ctx.fillRect(0,0,W,H)
       }
       if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || [], aspect)) {
-        ctx.translate(W/2, H/2)
-        ctx.scale(Math.min(1, W/H/aspect), Math.min(1, aspect*H/W))
-        ctx.translate(-W/2, -H/2)
-        drawInteraction(ctx, p, time, clock, level, b.react === true, b.cameraMode)
+        paintCamera(ctx, aspect, p, time, clock, level, b)
       }
     } else if (key) flowPreview(ctx, key, t, b.react ? audio : [0,0,0])
     else if (isPattern(b.source)) {
@@ -1662,7 +1690,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           }
         } else {
           gl.bindTexture(gl.TEXTURE_2D, scratch)
-          if (!paintAccent(s, b, t, level)) paint(p, s, b, t, time, used, clock, level)
+          if (!paintAccent(s, b, t, time, clock, level)) paint(p, s, b, t, time, used, clock, level)
         }
         const reactiveMedia = b.react && (b[relayCanvas] || !isPattern(b.source))
         gl.uniform1f(bass, reactiveMedia && !(scene.wallPulse && b.contour) ? level : 0)
