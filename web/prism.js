@@ -2,6 +2,21 @@
 // Ring identity stays fixed as it approaches. Only distant rings are born,
 // and the near ones leave the frustum before their geometry is recycled.
 export const prismName = 'Prism descent'
+// Only substitute a full-wall kaleidoscope. Never paint over other mappings.
+export function prismWall(p, output) {
+  const scene = p.scenes[p.active], wall = p.surfaces[0]
+  const layer = wall && scene.layers[wall.id]
+  if (!layer || ![prismName, 'Crystal orbit'].includes(layer.source) ||
+      !layer.span || layer.routes?.length || (layer.opacity ?? 1) !== 1 ||
+      scene.relay || scene.wallPulse || p.solo || p.grid || p.mix || p.fx?.length ||
+      wall.blank || wall.hidden || (wall.output && wall.output !== output) ||
+      wall.mask?.length || wall.mesh || wall.curves || wall.bendX || wall.bendY ||
+      (wall.shape && wall.shape !== 'Quad') || wall.left || wall.right || wall.top || wall.bottom)
+    return false
+  return wall.points.every(([x,y],i) => x === (i === 1 || i === 2 ? 1 : 0) && y === (i >= 2 ? 1 : 0)) &&
+    p.surfaces.slice(1).every(s => !s.blank && scene.layers[s.id]?.opacity === 0 &&
+      !scene.layers[s.id].routes?.length)
+}
 const { sin, cos, PI, sqrt, floor, min, max } = Math
 const tau = PI*2
 const stride = 11
@@ -183,5 +198,47 @@ export function prismRenderer(gl,program) {
     gl.disableVertexAttribArray(2)
     gl.disableVertexAttribArray(3)
     gl.disable(gl.DEPTH_TEST)
+  }
+}
+
+// Keep the original geometry and music response if the GPU repeatedly drops
+// the output. Paint far-to-near with flat faces instead of GPU reflections.
+export function softwarePrism(canvas) {
+  const ctx = canvas.getContext('2d', {alpha:false, willReadFrequently:true})
+  const build = prismMesh()
+  const order = []
+  return (room, time, output, level, editing, clock) => {
+    const {width, height} = canvas
+    ctx.fillStyle = 'black'
+    ctx.fillRect(0,0,width,height)
+    if (room.black || room.intensity === 0) return
+    const layer = room.scenes[room.active].layers[room.surfaces[0].id]
+    const bands = clock.bands || {}
+    const audio = layer.react ? [bands.bass || level, bands.kick || 0, bands.hat || 0] : [0,0,0]
+    const t = max(0,time-room.start)*.001*(layer.speed ?? 1)
+    const size = min(width,height)
+    const vertices = build(t,audio,size)
+    order.length = 0
+    const depth = i => vertices[i+2]+vertices[i+13]+vertices[i+24]
+    for (let i=0;i<vertices.length;i+=33) order.push(i)
+    order.sort((a,b) => depth(b)-depth(a))
+    const brightness = clamp(room.intensity ?? 1)
+    const gain = 126*brightness
+    ctx.save()
+    ctx.translate(width/2,height/2)
+    ctx.strokeStyle = 'rgba(160,215,255,'+(.44*brightness)+')'
+    for (const i of order) {
+      const channel = n => Math.round(gain*(vertices[i+n]+vertices[i+n+11]+vertices[i+n+22]))
+      ctx.fillStyle = 'rgb('+channel(3)+','+channel(4)+','+channel(5)+')'
+      ctx.beginPath()
+      for (let j=i;j<i+33;j+=11) {
+        const f = size/(2*vertices[j+2])
+        ctx.lineTo(vertices[j]*f,-vertices[j+1]*f)
+      }
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.restore()
   }
 }

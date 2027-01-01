@@ -149,9 +149,38 @@ const url = process.env.PROMIN_TEST_URL
       .getExtension('WEBGL_lose_context').loseContext())
     await reloaded
     await page.waitForFunction(() => window.prismVisible)
+    // A freeze can stop all further frame callbacks without emitting a
+    // context loss. A second failure of this cue must break the restart loop.
+    const recovered = page.waitForEvent('load', { timeout: 12000 })
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0 })
+    await recovered
+    const softwareFrame = () => {
+      const canvas = document.querySelector('#screen')
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return ''
+      const pixels = ctx.getImageData(0,300,canvas.width,1).data
+      return pixels.some((v,i) => i%4!==3 && v>50) ? pixels.join() : ''
+    }
+    await page.waitForFunction(softwareFrame)
+    const first = await page.evaluate(softwareFrame)
+    await page.waitForTimeout(250)
+    const second = await page.evaluate(softwareFrame)
+    assert.ok(second && second !== first)
+    p.black = true
+    await save()
+    await page.waitForFunction(() => {
+      const ctx = document.querySelector('#screen').getContext('2d')
+      return !ctx.getImageData(0,300,1024,1).data.some((v,i) => i%4!==3 && v)
+    })
+    p.black = false
+    p.start = Date.now()
+    const resumed = page.waitForEvent('load')
+    await save()
+    await resumed
+    await page.waitForFunction(() => window.prismVisible)
     assert.deepEqual((await (await fetch(url+'state')).json()).project, p)
     assert.deepEqual(errors, [])
-    console.log('HDMI mapping, video playback, blackout and GPU loss recovery passed')
+    console.log('HDMI mapping, video, blackout, GPU recovery and frozen-frame fallback passed')
   } finally {
     await browser.close()
   }

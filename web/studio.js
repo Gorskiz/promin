@@ -10,6 +10,7 @@ import { timelineTools } from './timeline.js'
 import { controlTools, controlFrame } from './control.js'
 import { healthTools, healthFrame, inspectImport } from './health.js'
 import { nyeNames } from './nye.js'
+import { prismWall, softwarePrism } from './prism.js'
 import { nextHalifaxMidnight } from './countdown.js'
 import { flowPreview, renderer, defaults, valid, warp, effects, festive, pattern, W, H, full } from './engine.js'
 import { acidNames, acidModes } from './acid.js'
@@ -239,6 +240,8 @@ async function poll() {
   try {
     const start = Date.now(),
       s = await request('state')
+    // A stalled animation timer can leave the monitor and network alive.
+    if (frameAt && !document.hidden && performance.now()-frameAt > 5000) recoverDisplay()
     // Reload only a failed kiosk and only once its server is reachable.
     // A fresh page also recreates the video planes and all GPU resources.
     if (lostDisplay) {
@@ -293,28 +296,50 @@ async function poll() {
   }
 }
 let motion = null, lastMotion = 0, hdmiDraft = null, signalsAt = -Infinity
-let lostDisplay = false, retryDisplayAt
+let lostDisplay = false, retryDisplayAt, frameAt
 await poll()
 const kiosk = !!output && new URLSearchParams(location.search).has('kiosk')
+const recoveryKey = 'promin.displayLoss.' + output
+const sceneKey = room => [room.active, room.start].join('/')
+function failures() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(recoveryKey))
+    if (saved?.scene === sceneKey(p) && Date.now()-saved.time < 3600000) return saved.count
+  } catch {}
+  return 0
+}
+const canUseSoftware = room => prismWall(room,output) &&
+  !(room.newYearAt && now() >= room.newYearAt-300000)
+const software = kiosk && failures() >= 2 && canUseSoftware(p)
+const softwareScene = software && sceneKey(p)
 function recoverDisplay() {
   if (lostDisplay) return
   lostDisplay = true
+  try {
+    sessionStorage.setItem(recoveryKey, JSON.stringify({
+      scene:sceneKey(p), time:Date.now(), count:failures()+1,
+    }))
+  } catch {}
   // Back off if the GPU process is still coming back up.
   retryDisplayAt = Math.max(performance.now()+350, 3000)
 }
-if (kiosk) {
+if (kiosk && !software) {
   stage.addEventListener('webglcontextlost', recoverDisplay)
   stage.addEventListener('webglcontextcreationerror', recoverDisplay)
 }
 let draw
 try {
-  draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null,
-    kiosk)
+  draw = software ? softwarePrism(stage) :
+    renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null, kiosk)
 } catch (error) {
   if (!lostDisplay) throw error
 }
 if (output) {
   document.body.className = 'output'
+  if (kiosk) {
+    frameAt = performance.now()
+    document.addEventListener('visibilitychange', () => { frameAt = performance.now() })
+  }
   const desktopGPU = new URLSearchParams(location.search).has('gpu')
   const reportSize = () => {
     if (lostDisplay) return
@@ -423,11 +448,18 @@ function frame(time) {
   }
   const live = hdmiDraft && time - signalsAt < 1600 && hdmiDraft.rev === p.rev ? hdmiDraft : p
   const source = captureProject || realignment || live
+  if (software && (!canUseSoftware(p) || softwareScene !== sceneKey(p))) {
+    // A canvas cannot switch from 2D back to WebGL. Reload once on cue.
+    lostDisplay = true
+    retryDisplayAt = 0
+    return
+  }
   if (output) document.body.classList.toggle('hidePaint', !!(source.black || source.grid))
-  draw(source, now(), view, level, false, {
+  draw(software ? p : source, now(), view, level, false, {
     ...clock, motion: motion ?? clock.motion,
     tempo: source.audio?.sync === false ? 0 : clock.tempo,
   })
+  if (kiosk) frameAt = performance.now()
 }
 requestAnimationFrame(frame)
 setInterval(poll, output ? 180 : 850)
