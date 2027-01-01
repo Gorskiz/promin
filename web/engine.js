@@ -1159,6 +1159,37 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     }
     return panels.get(key)
   }
+  // Never queue stale frames behind an expensive vector effect. Camera
+  // tracking and the live beat uniforms continue on the display thread.
+  let accentWorker, busy = false, accentFrame
+  function paintAccent(s, b, t, level) {
+    if (!hdmi || !b[relayCanvas] || !nyeNames.includes(b.source) || accentWorker === null ||
+        typeof OffscreenCanvas === 'undefined' || typeof Worker === 'undefined') return false
+    if (!accentWorker) {
+      try {
+        accentWorker = new Worker(new URL('./nye.js', import.meta.url), {type:'module'})
+      } catch {
+        accentWorker = null
+        return false
+      }
+      accentWorker.onmessage = ({data}) => { accentFrame = data; busy = false }
+      accentWorker.onerror = () => {
+        accentWorker.terminate()
+        accentWorker = null
+        accentFrame = null
+      }
+    }
+    const {width,height} = panelContext(s,b).canvas
+    if (!busy) {
+      busy = true
+      accentWorker.postMessage({source:b.source, color:b.color, t, level, width, height})
+    }
+    const f = accentFrame
+    if (!f || f.source !== b.source || f.width !== width || f.height !== height ||
+        t < f.t || t-f.t > .2) return false
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,f.pixels)
+    return true
+  }
   function paint(p, s, b, t, time, used, clock, level, upload = true, ctx = panelContext(s,b)) {
     ctx.clearRect(0, 0, W, H)
     ctx.save()
@@ -1631,7 +1662,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           }
         } else {
           gl.bindTexture(gl.TEXTURE_2D, scratch)
-          paint(p, s, b, t, time, used, clock, level)
+          if (!paintAccent(s, b, t, level)) paint(p, s, b, t, time, used, clock, level)
         }
         const reactiveMedia = b.react && (b[relayCanvas] || !isPattern(b.source))
         gl.uniform1f(bass, reactiveMedia && !(scene.wallPulse && b.contour) ? level : 0)

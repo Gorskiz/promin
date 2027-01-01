@@ -95,6 +95,25 @@ const url = process.env.PROMIN_TEST_URL
     await save()
     await page.waitForSelector('#screen', { state: 'visible' })
     assert.equal(await page.locator('#screen + div video').count(), 0)
+    // Laser Horizon rotates into the first small panel on turn 16.
+    await page.evaluate(() => {
+      const gl = document.querySelector('#screen').getContext('webgl')
+      const upload = gl.texImage2D.bind(gl)
+      window.accentFrames = 0
+      gl.texImage2D = (...args) => {
+        if (args[8] instanceof Uint8ClampedArray && args[8].length > 80*45*4)
+          window.accentFrames++
+        upload(...args)
+      }
+    })
+    p.black = false
+    p.start = Date.now()-133000
+    p.surfaces[0].points = [[0,0],[.2,0],[.2,.2],[0,.2]]
+    p.scenes[0].relay = true
+    p.scenes[0].layers.s = {source:'Solid'}
+    await save()
+    await page.waitForFunction(() => window.accentFrames >= 3)
+    assert.equal(await page.evaluate(() => document.querySelector('#screen').getContext('webgl').getError()),0)
     assert.deepEqual(errors, [])
     console.log('HDMI photo mapping, video playback and blackout passed')
   } finally {
