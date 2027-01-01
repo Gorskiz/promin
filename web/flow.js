@@ -138,41 +138,53 @@ export function flowKey(b, p) {
   if (b.source === 'Interactive' && Object.hasOwn(camera, mode)) return mode
 }
 
-// Each rotating solid is the intersection of three (cube) or four
-// (octahedron) pairs of parallel planes. Transform the normals once per
-// frame and solve for z here so the GPU needs no ray-marching loop.
+// Opposite face pairs [normal, distance] in a unit sphere. Reuse the same
+// four ray intervals for every cut, including the long double-ended shard.
+const cuts = [
+  [[1,0,0,.575],[0,1,0,.575],[0,0,1,.575]],
+  [[1,1,1,1],[1,-1,1,1],[-1,1,1,1],[-1,-1,1,1]],
+  [[1,0,0,.72],[.5,.866,0,.72],[-.5,.866,0,.72],[0,0,1,.49]],
+  [[1,2,2,1],[1,-2,2,1],[-1,2,2,1],[-1,-2,2,1]],
+]
 export function crystalFrame(gl, location, seconds) {
   const { sin, cos, PI } = Math
-  const data = new Float32Array(44)
+  const data = new Float32Array(52)
   const turn = seconds*.19 + .55*sin(seconds*.37)
   data.set([cos(turn),sin(turn),sin(.43*seconds),cos(.263*seconds)])
-  data.set([.5+.5*sin(.337*seconds), .69+.05*sin(.78*seconds),
+  data.set([.5+.5*sin(.337*seconds), .64+.015*sin(.78*seconds),
     (seconds*.071)%1, (seconds*.139)%1],4)
   function solid(offset, age, angle) {
     // Swap topology only while the solid is fully dissolved.
-    const cube = Math.floor(age)%2 === 0
+    const normals = cuts[Math.floor(age)%cuts.length]
     const life = sin(PI*(age%1))
-    const size = Math.min(1,life*1.65)
+    const size = Math.min(1,life*2.9)
     const a = sin(angle), b = cos(angle), c = sin(.71*angle), d = cos(.71*angle)
-    const normals = cube ? [[1,0,0],[0,1,0],[0,0,1]] :
-      [[1,1,1],[1,-1,1],[-1,1,1],[-1,-1,1]]
     for (let i=0;i<normals.length;i++) {
-      const [x,y,z] = normals[i]
+      const [x,y,z,distance] = normals[i]
       const u = x*b-z*a, v = x*a+z*b
       const ny = y*d-v*c, nz = y*c+v*d
       const inv = (nz < 0 ? -1 : 1)/Math.max(.003,Math.abs(nz))
       data[offset+i] = -u*inv
       data[offset+4+i] = -ny*inv
-      data[offset+8+i] = Math.abs(inv)*(cube ? .575 : 1)*size
-      data[offset+12+i] = (nz-.42*u-.63*ny)*Math.sign(inv)*(cube ? 1 : .577)
+      data[offset+8+i] = Math.abs(inv)*distance*size
+      data[offset+12+i] = (nz-.42*u-.63*ny)*Math.sign(inv)/Math.hypot(x,y,z)
     }
-    if (cube) data[offset+11] = 512
+    if (normals.length === 3) data[offset+11] = 512
     return size
   }
-  data[40] = solid(8, seconds/7.31+.42, seconds*.74+.8)
-  data[41] = solid(24, seconds/5.67+.14, -seconds*.96+2.3)
+  // Offset the cuts and their dissolves so the two rings never match or
+  // disappear together. The stars change point count between dissolves.
+  const age = seconds/4.7+.42+.13*sin(seconds*.31)
+  data[40] = solid(8, age, seconds*.74+.8)
+  data[41] = solid(24, age+1.5, -seconds*.96+2.3)
   data[42] = sin(.177*seconds)
   data[43] = cos(.581*seconds)
+  const cycle = age+.25
+  const points = [5,8,4,6,7][Math.floor(cycle)%5]
+  const half = PI/points
+  const roll = seconds*1.13+.57*sin(seconds*.83)
+  data.set([cos(roll),sin(roll),1.055+.036*sin(.93*seconds),Math.min(1,3*sin(PI*(cycle%1)))],44)
+  data.set([half,(2.3-cos(half))/sin(half),.72+.27*cos(seconds*1.4),points],48)
   gl.uniform4fv(location,data)
   return data
 }
@@ -194,7 +206,7 @@ const crystalShader = `
     return texture2D(img,texel*crystalMap.xy).rgb;
   }
   #else
-  uniform vec4 orbit[11];
+  uniform vec4 orbit[13];
   vec3 jewel(float h) {
     vec3 v=abs(fract(h+vec3(0.,.66667,.33333))*6.-3.);
     vec3 c=clamp(v-1.,0.,1.);
@@ -220,9 +232,31 @@ const crystalShader = `
     vec3 glass=jewel(dye)*(.055+.36*band*band+filament*(.76+.25*hit));
     glass+=jewel(phase.w-.22*f)*seam*(.48+.6*air);
     glass+=jewel(dye+.42)*beam(14.*sin(19.*r+3.*sweep+q.y*14.))*.46;
+    // A star in the middle of each mirror wedge. Fold onto a single
+    // triangular facet, from the raised hub to a tip and its adjacent notch.
+    if(r>.85) {
+      vec4 star=orbit[11], cut=orbit[12];
+      vec2 v=q-star.z*vec2(.980785,.19509);
+      float radius=.16*star.w*(1.+.14*hit+.04*low);
+      if(dot(v,v)>=radius*radius || radius<.001) return glass;
+      v=mat2(star.x,star.y,-star.y,star.x)*v/radius;
+      v.y/=cut.z;
+      float a=atan(v.y,v.x+.00001);
+      float sector=floor((a+cut.x)/(2.*cut.x));
+      float angle=a-sector*2.*cut.x;
+      vec2 facetUV=length(v)*vec2(cos(angle),abs(sin(angle)));
+      float h=1.-facetUV.x-cut.y*facetUV.y;
+      if(h<0.) return glass;
+      float side=sign(angle);
+      float light=cos((sector+.22*side)*6.283185/cut.w+spin.z*3.);
+      vec3 starColor=jewel(phase.w+.19*light+.12*side+.15*h);
+      starColor*=.54+.28*light+.46*h+.32*hit;
+      starColor+=vec3(.78,.94,1.)*(beam(14.*h)+beam(56.*facetUV.y))*(.7+.3*air);
+      return mix(glass,starColor,smoothstep(0.,.04,h));
+    }
     // Intersect an orthographic ray with the central gem or its satellites.
     bool core=r<.44;
-    vec2 point=core ? p/.38 : (q-vec2(phase.y,0.))/.18;
+    vec2 point=core ? p/.36 : (q-vec2(phase.y,0.))/.16;
     point*=1.-.09*hit-.055*low;
     if(dot(point,point)>1.22) return glass;
     vec4 mid=point.x*(core?orbit[2]:orbit[6])+point.y*(core?orbit[3]:orbit[7]);

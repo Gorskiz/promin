@@ -23,7 +23,16 @@ async function main() {
       const square = {points:[[.4,.1],[.4,.3],[.25,.3],[.25,.1]]}
       if (Math.abs(cameraAspect(square,4/3,false)-1) > .0001 || cameraAspect(square,4/3,true) !== 4/3)
         throw Error('Rotated square or wall aspect incorrect')
-      const { flowNames, flowAudio } = await import('./flow.js')
+      const { flowNames, flowAudio, crystalFrame } = await import('./flow.js')
+      const stars = new Set()
+      for (let i=0; i<1200; i++) {
+        const orbit = crystalFrame({uniform4fv(){}}, null, i/20)
+        if (!orbit.every(Number.isFinite)) throw Error('Invalid crystal planes')
+        const visible = [orbit[40],orbit[41],orbit[47]].filter(size => size > .8)
+        if (visible.length < 2) throw Error('Crystal rings dissolved together')
+        if (orbit[47] === 1) stars.add(orbit[51])
+      }
+      if (stars.size < 5) throw Error('Missing star variations')
       const venue = flowAudio()
       const venueHit = (time,kick) => venue(time,{bands:{bass:.84,kick}},.84)[1]
       for (let t=0; t<3000; t+=33) venueHit(t,.18)
