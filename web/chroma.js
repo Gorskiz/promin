@@ -71,8 +71,8 @@ function sculpture(kind, n, twist) {
         return [r * cos(2 * t), r * sin(2 * t), 0.34 * sin(m * t)]
       },
       (t) => 0.134 + 0.021 * cos(t * 6),
-      144,
-      14,
+      112,
+      12,
     )
   } else if (kind === 1) {
     crystal(0.68, 0.69, n, 0.71)
@@ -92,8 +92,8 @@ function sculpture(kind, n, twist) {
         return [r * cos(t), r * sin(t), 0.25 * sin(k * t)]
       },
       (t) => 0.125 + 0.044 * sin(k * t),
-      168,
-      12,
+      132,
+      10,
     )
     crystal(0.29, 0.37, k, 0.6)
   } else if (kind === 3) {
@@ -106,8 +106,8 @@ function sculpture(kind, n, twist) {
           return [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a), 0.7 * sin(t)]
         },
         (t) => 0.087 + 0.026 * cos(4 * t),
-        84,
-        10,
+        68,
+        9,
       )
     }
     crystal(0.285, 0.34, 6, 0.65)
@@ -119,7 +119,7 @@ function sculpture(kind, n, twist) {
           return [r * cos(t), r * sin(t), q * 0.255 * cos(n * t)]
         },
         (t) => 0.137 + 0.042 * q * cos(n * t),
-        156,
+        110,
         7,
         true,
       )
@@ -160,92 +160,127 @@ const field =
   common +
   `
 varying vec2 p;
-uniform vec4 wave, pattern;
+uniform vec4 wave,pattern;
 uniform vec2 fold;
-uniform vec4 chamber[3];
-vec2 reflectPlane(vec2 z,vec2 n){
-  return z-2.*max(0.,dot(z,n))*n;
-}
+uniform vec4 chamber[2],cut[2];
 void main(){
   float r=length(p);
   float f=phase.x;
+  // Each wedge has a narrow angle. Bend its transverse coordinate, then
+  // fold it back without per-pixel polar conversions.
+  float span=max(.001,r*pattern.x);
+  float y=abs(fract(.5*(p.y/span+wave.x*sin(2.8*r-f)+wave.y*r)+.5)-.5)*2.;
+  vec2 z=vec2(r-.5*y*y*span*pattern.x,span*y);
   float tint=phase.y+.085*r;
-  float k=pattern.x;
-  float bend=wave.x*sin(3.6*r-1.16*f)+wave.y*r;
-  float a=atan(p.y,p.x+.00001)+bend;
-  float theta=abs(fract(.159155*k*a+.5)-.5)*6.283185/k;
-  vec2 z=r*vec2(cos(theta),sin(theta));
-  float lobes=cos(k*theta);
-  float band=sin(log(.115+r)*wave.z-f*2.+lobes*.9-.55*audio.y);
-  vec3 col=vec3(.014,.002,.036)+dye(tint+.08)*(.04+.13*pow(.5+.5*lobes,3.));
-  col+=.36*dye(tint+.28)*glow(4.6*band);
-  z+=.094*sin(4.4*z.yx+vec2(f,-.84*f)+1.32*cos(z*6.-f));
-  for(int j=0;j<3;j++){
-    float i=float(j);
-    vec4 c=chamber[j];
-    z=abs(mat2(c.x,c.y,-c.y,c.x)*z)-c.zw;
-    // Three reflections fold every quadrant into a 45 or 22.5 degree sector.
-    z=abs(z);
+  float band=sin(8.*r-f*2.+y*2.-.55*audio.y);
+  vec3 col=dye(tint+.28)*(.12+.54*glow(4.6*band));
+  z+=.096*sin(4.4*z.yx+vec2(f,-.84*f)+1.1*cos(z*5.-f));
+  for(int j=0;j<2;j++){
+    vec4 c=chamber[j],shape=cut[j];
+    z=abs(abs(mat2(c.x,c.y,-c.y,c.x)*z)-c.zw);
     z=vec2(max(z.x,z.y),min(z.x,z.y));
-    z=reflectPlane(z,fold.xy);
-    float arc=length(z)-.19-.1*cos(f*1.4+i);
-    float petal=z.y-.087-.066*cos(11.*z.x+f*1.4+i);
-    float facet=max(.85*z.x+.52*z.y,z.y)-.246-.092*sin(1.3*f+i);
+    z-=2.*max(0.,dot(z,fold))*fold;
+    float arc=length(z)-shape.x;
+    float petal=z.y-.087-.066*cos(11.*z.x+f*1.4+float(j));
+    float facet=.85*z.x+.52*z.y-shape.y;
     float dist;
-    if(pattern.y<.5)dist=mix(arc,petal,.5+.43*sin(f*.49+i));
+    if(pattern.y<.5)dist=mix(arc,petal,shape.z);
     else if(pattern.y<1.5)dist=min(abs(facet),abs(arc)-.044);
-    else if(pattern.y<2.5)dist=sin(14.*z.x-f*1.45+3.*sin(z.y*9.+f+i))*.095;
-    else if(pattern.y<3.5)dist=length(z-vec2(.24+.07*cos(f),.075))-.079-.046*sin(i+f);
-    else dist=sin(10.*arc+2.5*cos(16.*petal-f)+f)*.115;
-    float stripe=sin(dist*pattern.z+f*.7+i);
-    vec3 hue=dye(tint+wave.w*i+dist*.47+.11*stripe);
-    float w=(.49+.29*cos(i*2.09+f*.48))*(1.-i*.13);
+    else if(pattern.y<2.5)dist=sin(12.*z.x-f*1.45+petal*18.)*.095;
+    else if(pattern.y<3.5)dist=length(z-vec2(shape.x,.075))-.099;
+    else dist=sin(10.*arc+2.5*cos(13.*petal-f)+f)*.115;
+    float stripe=sin(dist*pattern.z+f*.7+float(j));
+    vec3 hue=dye(tint+wave.w*float(j)+dist*.47+.11*stripe);
     float s=.5+.5*stripe;
-    col+=w*hue*(1.15*s*s*s*s+.63*glow(7.*stripe));
-    col+=w*(hue+.49)*glow(91.*dist)*(1.+.55*audio.z);
-    col+=w*(hue+.23)*glow(120.*(dist-.046))*.72;
-    z=(z-vec2(.185+.036*cos(f+i),.064))*pattern.w;
+    col+=shape.w*(hue*(1.15*s*s*s*s+.63*glow(7.*stripe))+
+      (hue+.46)*glow(80.*dist)*(1.+.55*audio.z));
+    z=(z-vec2(.18,.064))*pattern.w;
   }
-  col+=dye(tint+.63)*glow(55.*(r-.63-.11*lobes-.15*sin(f)));
-  col=1.-exp(-col*col*1.23-col*.53);
-  col*=.29+.59*smoothstep(.32,1.48,r);
-  // Collapse to a common moving wave while changing the number of mirrors.
+  col=col*(.42+.84*smoothstep(.32,1.48,r))/(.86+.44*col);
   float ring=sin(12.*r-phase.w);
-  vec3 ripple=dye(.12*r+.17*sin(phase.w))*(.26+.64*glow(5.*ring));
+  vec3 ripple=dye(.12*r+wave.z)*(.26+.64*glow(5.*ring));
   gl_FragColor=vec4(mix(ripple,col,phase.z),1.);
 }`
 
-const glass =
+// Light the mesh once per vertex. Preserve sharp highlights and sample the
+// moving field per fragment, even on the broad faces of the cut crystals.
+const glassVertex =
   common +
   `
-varying vec3 N,P;
-uniform vec4 atlas;
+attribute vec3 pos,normal;
+uniform highp mat3 R;
+uniform highp vec2 lens;
+varying vec3 ray;
+varying vec4 light;
 void main(){
-  vec3 v=normalize(vec3(0.,0.,3.5)-P),n=normalize(N);
+  vec3 P=R*pos,n=R*normal;
+  gl_Position=vec4(P.xy*lens,-P.z,3.5-P.z);
+  vec3 v=normalize(vec3(0.,0.,3.5)-P);
   if(dot(n,v)<0.) n=-n;
-  vec3 ray=reflect(-v,n);
-  float k=atlas.w;
-  float theta=abs(fract(.159155*k*atan(ray.y,ray.x+.00001)+.5)-.5)*6.283185/k;
-  vec2 uv=length(ray.xy)*vec2(cos(theta),sin(theta))*atlas.xy+atlas.z*atlas.xy;
-  vec3 reflected=texture2D(lightmap,uv).rgb;
+  ray=reflect(-v,n);
   float rim=1.-max(dot(v,n),0.);
   vec3 base=dye(phase.y+.18*P.y+.1*ray.x);
   float key=max(0.,dot(n,normalize(vec3(-.45,.8,.9))));
   float spec=pow(max(0.,dot(ray,normalize(vec3(-.5,.8,.75)))),21.);
-  float strip=glow(17.*(ray.y+.24-.39*ray.x));
-  vec3 c=base*(.08+.52*key)+reflected*(.29+.82*key);
-  c+=vec3(1.,.87,.68)*(spec+.79*strip)+rim*rim*(dye(phase.y+.5)+.56);
-  c+=vec3(.68,.91,1.)*glow(41.*(ray.x+.58))*(.52+.45*audio.z);
-  c*=.92+.22*audio.y;
-  gl_FragColor=vec4(c/(1.+.45*max(c-.65,vec3(0.))),1.);
+  vec3 c=base*(.1+.55*key)+vec3(1.,.87,.68)*spec+rim*rim*(dye(phase.y+.5)+.56);
+  light=vec4(c,.34+.69*key)*(.92+.2*audio.y);
 }`
+const glass =
+  common +
+  `
+uniform vec4 atlas;
+varying vec3 ray;
+varying vec4 light;
+void main(){
+  float x=.51+.44*ray.x;
+  vec2 uv=vec2(x,x*atlas.w*(.5+.47*ray.y))*atlas.xy+atlas.z*atlas.xy;
+  vec3 c=light.rgb+light.a*texture2D(lightmap,uv).rgb;
+  c+=vec3(1.,.87,.68)*.79*glow(17.*(ray.y+.24-.39*ray.x));
+  c+=vec3(.68,.91,1.)*glow(41.*(ray.x+.58))*(.52+.45*audio.z);
+  gl_FragColor=vec4(c,1.);
+}`
+
+// Accumulate speed rather than multiplying the entire timeline by a kick.
+// A transient accelerates the sculpture immediately and coasts back to idle.
+export function chromaClock() {
+  let last,
+    motion = 0,
+    boost = 0,
+    start,
+    end
+  return (time, hit, scene) => {
+    const dt = last === undefined ? 0 : Math.max(0, time - last)
+    last = time
+    boost = Math.max(hit, boost * Math.exp(-dt / 0.14))
+    motion += dt * (0.21 + 0.94 * boost)
+    if (!scene || time < start) {
+      start = time - 3
+      end = undefined
+    } else if (
+      end === undefined &&
+      time - start >= scene.duration &&
+      (hit > 0.55 || time - start >= scene.duration + 1.6)
+    ) {
+      end = time + scene.wipe
+    }
+    const change = end !== undefined && time >= end
+    if (change) {
+      start = time
+      end = undefined
+    }
+    const u = scene
+      ? Math.min(1, (time - start) / scene.wipe, end === undefined ? 1 : (end - time) / scene.wipe)
+      : 1
+    return { motion, change, fade: u * u * (3 - 2 * u) }
+  }
+}
 
 function nextScene(previous) {
   const random = Math.random
   const pick = (count, old) =>
     old == null ? floor(random() * count) : (old + 1 + floor(random() * (count - 1))) % count
   const kind = pick(6, previous?.kind)
-  const mirrors = 7 + pick(6, previous && previous.mirrors - 7)
+  const mirrors = 10 + pick(6, previous && previous.mirrors - 10)
   const mesh = sculpture(kind, 4 + pick(5), 1 + pick(4))
   return {
     kind,
@@ -261,8 +296,8 @@ function nextScene(previous) {
     stripe: 13 + 8 * random(),
     zoom: 1.56 + 0.54 * random(),
     fold: 4 + pick(5),
-    duration: 6.4 + random() * 5.8,
-    wipe: 0.88 + random() * 0.8,
+    duration: 27 + random() * 14,
+    wipe: 2 + random() * 0.7,
   }
 }
 
@@ -318,19 +353,7 @@ export function chromaRenderer(gl, program) {
     void main(){gl_FragColor=texture2D(lightmap,uv);}`,
     ['pos', 'tex'],
   )
-  const object = shader(
-    `
-    attribute vec3 pos,normal;
-    uniform mat3 R;
-    uniform vec2 lens;
-    varying mediump vec3 N,P;
-    void main(){
-      P=R*pos;N=R*normal;
-      gl_Position=vec4(P.xy*lens,-P.z,3.5-P.z);
-    }`,
-    glass,
-    ['pos', 'normal'],
-  )
+  const object = shader(glassVertex, glass, ['pos', 'normal'])
   const fb = gl.createFramebuffer(),
     tex = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, tex)
@@ -345,35 +368,36 @@ export function chromaRenderer(gl, program) {
   }
   // Largest sculpture is the atom, three tubes and a six-sided crystal.
   const wedge = buffer(6),
-    fan = buffer(26 * 4),
-    solid = buffer((3 * 84 * 10 * 6 + 36 * 3) * 6)
-  const chamber = new Float32Array(12)
-  let start, scene, layout
+    fan = buffer(32 * 4),
+    solid = buffer((3 * 68 * 9 * 6 + 36 * 3) * 6)
+  const chamber = new Float32Array(8),
+    cut = new Float32Array(8)
+  let scene, layout
+  const clock = chromaClock()
   function upload(id, data) {
     gl.bindBuffer(gl.ARRAY_BUFFER, id)
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data)
   }
-  return (t, audio, aspect, width, height, target = null) => {
-    if (!scene || t < start || t - start >= scene.duration) {
-      start = scene ? t : t - 1.8
+  return (time, audio, aspect, width, height, target = null) => {
+    const { motion: t, change, fade } = clock(time, audio[1], scene)
+    if (!scene || change) {
       scene = nextScene(scene)
+      scene.origin = t
       upload(solid, scene.mesh)
     }
     const s = scene,
       n = s.mirrors,
       arc = PI / n
-    const age = t - start,
-      f = age * s.speed + s.seed
-    const u = Math.min(1, age / s.wipe, (s.duration - age) / s.wipe)
-    const fade = u * u * (3 - 2 * u)
+    const f = scene.seed + (t - s.origin) * s.speed
+    const age = t
     const ax = Math.min(1, 1 / aspect),
       ay = Math.min(1, aspect)
     const scale = Math.max(width * ax, height * ay) / 2
     const radius = Math.hypot(1 / ax, 1 / ay) / cos(arc / 2)
     const reach = scale * radius
-    const phase = [f, s.hue + 0.084 * sin(f * 0.92) + 0.032 * age, fade, (3 * t) % TAU]
+    const phase = [f, s.hue + 0.084 * sin(f * 0.92) + ((0.032 * age) % 1), fade, (3 * t) % TAU]
     const spin = age * s.turn + 0.27 * cos(0.76 * f)
-    const size = 1.52 - 0.11 * sin(t * 0.39) - 0.075 * audio[0] - 0.09 * audio[1]
+    const size = 1.52 - 0.11 * sin(t * 0.39) - 0.075 * audio[0] - 0.04 * audio[1]
     gl.disable(gl.BLEND)
     gl.disable(gl.DEPTH_TEST)
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
@@ -409,14 +433,24 @@ export function chromaRenderer(gl, program) {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     const pixel = size / scale
     gl.uniform4f(env.u.region, w * 0.5 * pixel, h * 0.5 * pixel, (w * 0.5 - 3) * pixel, (h * 0.5 - 3) * pixel)
-    gl.uniform4f(env.u.wave, s.twist * 0.42, 0.14 * sin(f * 0.47), 8 + 2 * s.fold, s.spacing)
-    gl.uniform4f(env.u.pattern, n, s.motif, s.stripe, s.zoom)
+    gl.uniform4f(env.u.wave, s.twist * 0.83, 0.26 * sin(f * 0.47), 0.17 * sin(phase[3]), s.spacing)
+    gl.uniform4f(env.u.pattern, sin(arc), s.motif, s.stripe, s.zoom)
     gl.uniform2f(env.u.fold, -sin(PI / s.fold), cos(PI / s.fold))
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
+      cut.set(
+        [
+          0.19 + 0.1 * cos(f * 1.4 + i),
+          0.246 + 0.092 * sin(1.3 * f + i),
+          0.5 + 0.43 * sin(f * 0.49 + i),
+          0.73 + 0.22 * cos(i * 2.09 + f * 0.48),
+        ],
+        4 * i,
+      )
       const a = s.seed + i * 1.5 + 0.47 * cos(0.83 * f + i)
       chamber.set([cos(a), sin(a), 0.33 + 0.21 * sin(f * 0.95 + i), 0.28 + 0.19 * cos(f * 0.81 - i)], 4 * i)
     }
     gl.uniform4fv(env.u.chamber, chamber)
+    gl.uniform4fv(env.u.cut, cut)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     gl.bindFramebuffer(gl.FRAMEBUFFER, target)
     gl.viewport(0, 0, width, height)
@@ -429,9 +463,9 @@ export function chromaRenderer(gl, program) {
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8)
     gl.drawArrays(gl.TRIANGLE_FAN, 0, 2 * n + 2)
     setup(object)
-    const zoom = 3.25 * (0.68 + 0.07 * sin(0.74 * t) + 0.044 * audio[0] + 0.085 * audio[1]) * fade
+    const zoom = 3.25 * (0.68 + 0.07 * sin(0.74 * t) + 0.044 * audio[0] + 0.048 * audio[1]) * fade
     gl.uniform2f(object.u.lens, ax * zoom, ay * zoom)
-    gl.uniform4f(object.u.atlas, reach / w, reach / h, 3 / reach, n)
+    gl.uniform4f(object.u.atlas, reach / w, reach / h, 3 / reach, sin(arc))
     gl.uniformMatrix3fv(
       object.u.R,
       false,

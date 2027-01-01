@@ -24,6 +24,19 @@ async function main() {
       if (Math.abs(cameraAspect(square,4/3,false)-1) > .0001 || cameraAspect(square,4/3,true) !== 4/3)
         throw Error('Rotated square or wall aspect incorrect')
       const { flowNames, flowAudio, crystalFrame } = await import('./flow.js')
+      const { chromaClock } = await import('./chroma.js')
+      const tick = chromaClock(), cue = {duration:27,wipe:2}
+      tick(0,0,null)
+      const slow = tick(.04,0,cue).motion
+      const peak = tick(.08,1,cue).motion
+      const tail = tick(.12,0,cue).motion
+      if (peak-slow < 4*slow || tail-peak >= peak-slow || tail-peak <= slow)
+        throw Error('Chroma did not accelerate and coast on kick')
+      if (tick(23,1,cue).fade !== 1 || tick(24,0,cue).fade !== 1)
+        throw Error('Early Chroma change')
+      tick(24.5,1,cue)
+      if (tick(25.5,0,cue).fade !== .5 || !tick(26.5,0,cue).change)
+        throw Error('Chroma handoff missed the kick')
       const stars = new Set()
       for (let i=0; i<1200; i++) {
         const orbit = crystalFrame({uniform4fv(){}}, null, i/20)
@@ -103,12 +116,13 @@ async function main() {
         if (name === 'Chroma') {
           let last = quiet
           for (let i=1; i<=6; i++) {
-            const boundary = 3200+i*7000
+            const boundary = 3200+i*35000
             frame(0,0,[],boundary)
-            const wall = frame(0,0,[],boundary+1500)
+            frame(0,0,[],boundary+2100)
+            const wall = frame(0,0,[],boundary+5000)
             if (difference(last,wall)<8) throw Error('Static Chroma sculpture')
             b.span = false
-            const mapped = frame(0,0,[],boundary+1500)
+            const mapped = frame(0,0,[],boundary+5000)
             if (difference(wall,mapped)>3) throw Error('Chroma mapping differs from HDMI')
             b.span = true
             last = wall
