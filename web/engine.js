@@ -1327,6 +1327,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       receiver ? gl.STATIC_DRAW : gl.STREAM_DRAW,
     )
   }
+  let showingMidnight = false
   return function draw(p, time, output = 0, inputLevel = 0, editing = false, clock = {}) {
     // Preview against the armed midnight so the reveal uses the event year.
     if (editing && Number.isSafeInteger(p.rehearsalAt) && Number.isSafeInteger(p.newYearAt))
@@ -1334,6 +1335,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const saved = p
     p = newYearProject(p, time, nyeNames[0])
     const takeover = saved !== p
+    if (takeover !== showingMidnight) {
+      canvas.classList.toggle('midnight', takeover)
+      showingMidnight = takeover
+    }
     // Preload the loop while the celebration is on screen. Unavailable media
     // leaves the procedural finale running, including on offline HDMI outputs.
     const untilFinale = p.newYearAt + CELEBRATION_MS - time
@@ -1467,7 +1472,6 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   }
   function drawScene(p, scene, start, fb, time, output, inputLevel, editing, clock, used, takeover, deck, fade) {
     ready = true
-    let sharedFrame = false
     const elapsed = Math.max(0, (time - start) / 1000)
     const relay = scene.relay && !takeover && !p.black && !p.grid
     if (relay) {
@@ -1541,7 +1545,6 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         }
         const {picture, traceTime, crop, tile, bass, opacity, edges, correction, edgeGamma, multiply} = uniforms
         gl.uniform2f(picture, Math.max(1, brightness), Math.max(0, Math.min(2, p.saturation ?? 1)))
-        const shared = takeover && !blank && plainQuad(s)
         gl.uniform1i(uniforms.wallSpace, b.span && plainQuad(s) ? 1 : 0)
         const t = elapsed * (b.speed ?? 1)
         // Re-warp cached pixels every frame. During a drag spend less time
@@ -1635,10 +1638,9 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el)
             el.uploaded = el.currentTime ?? 0
           }
-        } else if (shared) {
+        } else if (takeover) {
           gl.bindTexture(gl.TEXTURE_2D, showTexture)
-          if (!sharedFrame) paint(p, s, b, t, time, used, clock, level)
-          sharedFrame = true
+          paint(p, s, b, t, time, used, clock, level)
         } else if (tex) {
           gl.bindTexture(gl.TEXTURE_2D, tex)
           // Keep painter order. Adjacent quads with identical uniforms can

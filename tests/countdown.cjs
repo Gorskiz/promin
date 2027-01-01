@@ -41,17 +41,18 @@ function boundaries({ nextHalifaxMidnight, newYearProject, midnightLabel, CELEBR
   assert.equal(CELEBRATION_MS, 60000)
   for (const ms of [-300000, -10000, -1, 0, 59999, 60000, 3600000]) {
     const p = at(ms)
-    assert.equal(p.surfaces, room.surfaces)
+    assert.equal(p.surfaces.length, 1)
+    const [screen] = p.surfaces
+    assert.deepEqual(screen, { id: screen.id, points: [[0, 0], [1, 0], [1, 1], [0, 1]] })
     assert.equal(p.intensity, room.intensity)
     assert.equal(p.black, false)
     assert.equal(at(ms, { ...room, black: true }).black, true)
     assert(!p.grid && !p.solo)
     assert.equal(p.start, ms < 60000 ? target : target + 60000)
-    for (const s of room.surfaces) {
-      const b = p.scenes[p.active].layers[s.id]
-      assert.equal(b.source, ms < 60000 ? 'Midnight' : 'Midnight Bloom')
-      assert.equal(b.target, target)
-    }
+    const layers = p.scenes[p.active].layers
+    assert.deepEqual(Object.keys(layers), [screen.id])
+    assert.equal(layers[screen.id].source, ms < 60000 ? 'Midnight' : 'Midnight Bloom')
+    assert.equal(layers[screen.id].target, target)
   }
   assert.equal(JSON.stringify(room), saved)
   const label = (ms) => midnightLabel(target + ms, target)
@@ -159,9 +160,6 @@ async function render() {
     await page.evaluate(async (target) => {
       const { renderer, defaults } = await import('./engine.js')
       const { patterns } = await import('./patterns.js')
-      const canvas = document.querySelector('canvas')
-      const draw = renderer(canvas, () => '', patterns)
-      const gl = canvas.getContext('webgl')
       const room = defaults()
       room.newYearAt = target
       room.grid = true
@@ -171,18 +169,40 @@ async function render() {
         shape: i === 2 ? 'Ellipse' : 'Quad',
         points: [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => [(x + i) / 3, y]),
       }))
-      const pixels = new Uint8Array(240 * 420 * 4)
-      for (const ms of [-300000, -10000, -1, 0, 59999, 60000, 65000]) {
-        for (const black of [false, true]) {
-          draw({ ...room, black }, target + ms, 1, 0.5)
-          for (const x of [93, 520, 947]) {
-            gl.readPixels(x, 150, 240, 420, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-            const lit = pixels.some((v, i) => i % 4 !== 3 && v > 70)
-            if (lit === black) throw Error('Unexpected mapping at ' + ms + ' on x=' + x)
+      room.surfaces[0].output = 1
+      room.surfaces[1].blank = true
+      room.scenes[0].relay = true
+      for (const hdmi of [true, false]) {
+        const canvas = document.createElement('canvas')
+        const draw = renderer(canvas, () => '', hdmi ? null : patterns, null, hdmi)
+        const gl = canvas.getContext('webgl')
+        const original = gl.drawArrays.bind(gl)
+        const calls = []
+        gl.drawArrays = (mode, start, count) => {
+          calls.push(count)
+          original(mode, start, count)
+        }
+        const output = hdmi ? 1 : 2
+        const pixels = new Uint8Array(240 * 420 * 4)
+        for (const ms of [-300000, -10000, -1, 0, 59999, 60000, 65000]) {
+          for (const black of [false, true]) {
+            calls.length = 0
+            draw({ ...room, black }, target + ms, output, 0.5)
+            if (calls.join() !== (black ? '' : '6')) throw Error('Unexpected projection draws ' + calls)
+            if (!canvas.classList.contains('midnight')) throw Error('Paint overlay still enabled')
+            for (const x of [93, 520, 947]) {
+              gl.readPixels(x, 150, 240, 420, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+              const lit = pixels.some((v, i) => i % 4 !== 3 && v > 70)
+              if (lit === black) throw Error('Unexpected mapping at ' + ms + ' on x=' + x)
+            }
           }
         }
+        draw({ ...room, newYearAt: undefined }, target + 65001, output, 0.5)
+        if (canvas.classList.contains('midnight')) throw Error('Takeover remained on disarm')
+        gl.readPixels(947, 150, 240, 420, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+        if (pixels.some((v, i) => i % 4 !== 3 && v)) throw Error('Solo mapping not restored')
+        if (gl.getError()) throw Error('WebGL error during takeover')
       }
-      if (gl.getError()) throw Error('WebGL error during takeover')
     }, target)
   } finally {
     await browser.close()

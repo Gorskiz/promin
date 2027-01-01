@@ -687,6 +687,7 @@ input[type='checkbox'] {
 .toolGroup > div > h3:first-child { display:none; }
 
 .output .paint, .output .paintSight { width:100vw; height:100dvh; object-fit:fill }
+.midnight ~ .paint, .midnight ~ .paintSight,
 .output.hidePaint .paint { display:none !important }
 .sprayPad { position:relative; background:#090b10; overflow:hidden; cursor:crosshair }
 .sprayPad canvas { display:block; width:100%; height:auto }

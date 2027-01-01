@@ -1057,7 +1057,7 @@ function performTools() {
   el('h2', side, 'New Year in Halifax')
   const target = p.newYearAt || nextHalifaxMidnight(now())
   const year = new Date(target).getUTCFullYear()
-  el('p', side, 'Dec 31, ' + (year - 1) + ' at 11:55 PM Atlantic. Live outputs switch to a five-minute countdown, fireworks and Midnight Bloom. Blackout stays available.')
+  el('p', side, 'Dec 31, ' + (year - 1) + ' at 11:55 PM Atlantic. Each projector shows one full-screen countdown, fireworks and Midnight Bloom. Blackout stays available.')
   button(side, p.newYearAt ? 'Disarm and return to scenes' : 'Arm New Year ' + year, () =>
     change(() => {
       if (p.newYearAt) delete p.newYearAt

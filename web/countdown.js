@@ -11,16 +11,20 @@ export function nextHalifaxMidnight(nowMs = Date.now()) {
   return noon - Number(localHour.format(noon)) * 3600000
 }
 
+// One temporary quad per display. Omit output so every projector gets the
+// whole frame, independent of the room's masks, assignments and empty space.
+const screen = { id: 'midnight', points: [[0, 0], [1, 0], [1, 1], [0, 1]] }
+const fullScreen = [screen]
+
 export function newYearProject(p, time, finaleName) {
   const target = p.newYearAt
   if (!Number.isSafeInteger(target) || target <= 0 || time < target - 300_000) return p
   const finale = time >= target + CELEBRATION_MS
   const source = finale ? finaleName : 'Midnight'
-  const layers = Object.fromEntries(
-    p.surfaces.map(({ id }) => [id, { source, target, color: '#ffbf52' }]),
-  )
+  const layers = { [screen.id]: { source, target, color: '#ffbf52' } }
   return {
     ...p,
+    surfaces: fullScreen,
     grid: false,
     solo: null,
     active: 0,
