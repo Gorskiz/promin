@@ -89,6 +89,24 @@ async function main() {
         }
         const quiet = frame(0,0), loud = frame(.92,.45)
         if (difference(quiet,loud) < 1) throw Error(name+' did not respond to audio')
+        if (name === 'Crystal orbit') {
+          const animated = frame(.92,.45,motion,11200)
+          if (difference(loud,animated) < 10) throw Error('Crystal orbit repeated after eight seconds')
+          // The HDMI mirror atlas should reproduce the direct per-pixel version.
+          for (const phase of [1100,4270,14200,62832,2412345]) {
+            b.span = false
+            const direct = frame(.72,.3,motion,phase)
+            b.span = true
+            const mirrored = frame(.72,.3,motion,phase)
+            const delta = difference(direct,mirrored)
+            if (delta > 5) throw Error('Crystal tile mismatch at '+phase+': '+delta)
+          }
+          for (const phase of [7310*.58,5670*.86,1000/.071,20000*Math.PI]) {
+            const before = frame(.72,0,motion,phase-.1)
+            const after = frame(.72,0,motion,phase+.1)
+            if (difference(before,after)>2) throw Error('Crystal phase reset at '+phase)
+          }
+        }
         if (acidNames.includes(name) || acidModes.includes(name)) {
           const bass = frame(.92,0)
           if (difference(quiet,bass) < .3 || difference(bass,loud) < .3)
@@ -338,6 +356,20 @@ async function main() {
       const red = new Uint8Array(4)
       gl.readPixels(100,660,1,1,gl.RGBA,gl.UNSIGNED_BYTE,red)
       if (red[0] < 250 || red[1] > 3 || gl.getError()) throw Error('Relay leaked into next scene')
+      // One continuous 4:3 projection over an existing eleven-panel layout.
+      canvas.width=1024
+      canvas.height=768
+      canvas.style.cssText='width:1024px;height:768px'
+      document.body.append(canvas)
+      relay.surfaces[0].points=full
+      relay.surfaces.forEach(({id},i) => {
+        relay.scenes[1].layers[id]={source:'Crystal orbit',span:true,react:true,opacity:i?0:1}
+      })
+      batches.length=0
+      draw(relay,294000,1,.7,false,{bands:{bass:.6,kick:.5}})
+      if (batches.length!==3 || gl.getError()) throw Error('Expected two atlas draws and one wall draw')
+      draw({...relay,newYearAt:600000},300000,1)
+      if (!canvas.classList.contains('midnight') || gl.getError()) throw Error('Countdown takeover failed')
       return capture && proof.toDataURL()
     }, Boolean(process.env.FLOW_PROOF))
     assert.deepEqual(errors, [])

@@ -29,6 +29,8 @@ Changes outside `Cargo.toml`, `Cargo.lock`, `src` and `web` skip activation and 
 Set-Content -LiteralPath .promin-local/k2-pause-until -Encoding ascii -Value ([DateTimeOffset]::Now.AddHours(8).ToString('o'))
 ~~~
 
+For one deliberate activation during a hold, run `.\deploy\k2b\update.ps1 -ActivateRevision (git rev-parse HEAD)` from the Windows checkout. It requires the selected commit to match the tip of main and leaves the hold in place.
+
 To roll back, pause the task and run this as the Promin SSH account.
 
 ~~~sh

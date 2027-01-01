@@ -68,6 +68,8 @@ const scores = {
     return smoothstep(.15,.42,r)*silver*(wire*(.88+air)+.19+hit*.5)*exp(-4.*abs(lace))
       +vec3(1.,.24,.035)*beam(65.*d); `,
   ...acid,
+  'Crystal orbit': `
+    return kaleidoscope((uv-.5)*framing.xy,low,hit,air); `,
 }
 export const flowNames = Object.keys(scores)
 
@@ -134,6 +136,175 @@ export function flowKey(b, p) {
   if (b.source === 'Interactive' && Object.hasOwn(camera, mode)) return mode
 }
 
+// Each rotating solid is the intersection of three (cube) or four
+// (octahedron) pairs of parallel planes. Transform the normals once per
+// frame and solve for z here so the GPU needs no ray-marching loop.
+export function crystalFrame(gl, location, seconds) {
+  const { sin, cos, PI } = Math
+  const data = new Float32Array(44)
+  const turn = seconds*.19 + .55*sin(seconds*.37)
+  data.set([cos(turn),sin(turn),sin(.43*seconds),cos(.263*seconds)])
+  data.set([.5+.5*sin(.337*seconds), .69+.05*sin(.78*seconds),
+    (seconds*.071)%1, (seconds*.139)%1],4)
+  function solid(offset, age, angle) {
+    // Swap topology only while the solid is fully dissolved.
+    const cube = Math.floor(age)%2 === 0
+    const life = sin(PI*(age%1))
+    const size = Math.min(1,life*1.65)
+    const a = sin(angle), b = cos(angle), c = sin(.71*angle), d = cos(.71*angle)
+    const normals = cube ? [[1,0,0],[0,1,0],[0,0,1]] :
+      [[1,1,1],[1,-1,1],[-1,1,1],[-1,-1,1]]
+    for (let i=0;i<normals.length;i++) {
+      const [x,y,z] = normals[i]
+      const u = x*b-z*a, v = x*a+z*b
+      const ny = y*d-v*c, nz = y*c+v*d
+      const inv = (nz < 0 ? -1 : 1)/Math.max(.003,Math.abs(nz))
+      data[offset+i] = -u*inv
+      data[offset+4+i] = -ny*inv
+      data[offset+8+i] = Math.abs(inv)*(cube ? .575 : 1)*size
+      data[offset+12+i] = (nz-.42*u-.63*ny)*Math.sign(inv)*(cube ? 1 : .577)
+    }
+    if (cube) data[offset+11] = 512
+    return size
+  }
+  data[40] = solid(8, seconds/7.31+.42, seconds*.74+.8)
+  data[41] = solid(24, seconds/5.67+.14, -seconds*.96+2.3)
+  data[42] = sin(.177*seconds)
+  data[43] = cos(.581*seconds)
+  gl.uniform4fv(location,data)
+  return data
+}
+
+const crystalShader = `
+  uniform vec4 framing;
+  vec2 foldCrystal(vec2 p,vec2 spin) {
+    vec2 q=abs(mat2(spin.x,spin.y,-spin.y,spin.x)*p);
+    q=vec2(max(q.x,q.y),min(q.x,q.y));
+    vec2 mirror=vec2(-.382683,.92388);
+    return q-2.*max(0.,dot(q,mirror))*mirror;
+  }
+  #ifdef CRYSTAL_TILE
+  uniform vec4 crystalMap;
+  uniform vec4 crystalSpin;
+  vec3 kaleidoscope(vec2 p,float low,float hit,float air) {
+    vec2 texel=dot(p,p)<.1936 ? p*crystalMap.z+crystalMap.w :
+      foldCrystal(p,crystalSpin.xy)*crystalMap.z+crystalSpin.zw;
+    return texture2D(img,texel*crystalMap.xy).rgb;
+  }
+  #else
+  uniform vec4 orbit[11];
+  vec3 jewel(float h) {
+    vec3 v=abs(fract(h+vec3(0.,.66667,.33333))*6.-3.);
+    vec3 c=clamp(v-1.,0.,1.);
+    return c*c*(3.-2.*c)+vec3(.014,.008,.038);
+  }
+  vec3 kaleidoscope(vec2 p,float low,float hit,float air) {
+    vec4 spin=orbit[0], phase=orbit[1], life=orbit[10];
+    float r=length(p);
+    // Eight rotating mirrors, each split down the middle. The folds stay
+    // continuous as the glass ripples through a reflection boundary.
+    vec2 q=foldCrystal(p,spin.xy);
+    float depth=1./(.38+r);
+    float sweep=sin(6.283185*phase.w+depth*5.+q.y*6.);
+    vec2 uv=q*vec2(1.,2.4);
+    uv+=.105*sin(uv.yx*vec2(5.,7.)+vec2(4.*spin.z,3.*spin.w)+sweep);
+    vec2 cell=abs(fract(uv*(2.4+.7*life.z)+vec2(phase.w,phase.z))-.5);
+    float facet=max(cell.x,cell.y)+.37*min(cell.x,cell.y);
+    float f=facet*8.+depth*(5.+low)+sweep+1.4*life.w-.48*hit;
+    float band=sin(f);
+    float filament=beam(9.*band);
+    float seam=beam(48.*(facet-.41-.045*spin.w));
+    float dye=phase.z+.14*f+.26*q.y+.15*spin.z;
+    vec3 glass=jewel(dye)*(.055+.36*band*band+filament*(.76+.25*hit));
+    glass+=jewel(phase.w-.22*f)*seam*(.48+.6*air);
+    glass+=jewel(dye+.42)*beam(14.*sin(19.*r+3.*sweep+q.y*14.))*.46;
+    // Intersect an orthographic ray with the central gem or its satellites.
+    bool core=r<.44;
+    vec2 point=core ? p/.38 : (q-vec2(phase.y,0.))/.18;
+    point*=1.-.09*hit-.055*low;
+    if(dot(point,point)>1.22) return glass;
+    vec4 mid=point.x*(core?orbit[2]:orbit[6])+point.y*(core?orbit[3]:orbit[7]);
+    vec4 extent=core?orbit[4]:orbit[8];
+    vec4 front=mid+extent, back=mid-extent;
+    float z=min(min(front.x,front.y),min(front.z,front.w));
+    float farZ=max(max(back.x,back.y),max(back.z,back.w));
+    float thickness=z-farZ;
+    float size=core?life.x:life.y;
+    float fade=smoothstep(.035,.55,size);
+    vec3 glint=jewel(phase.z+.38+point.y*.16);
+    glass+=glint*fade*beam(10.*thickness)*(.7+hit*.45);
+    if(thickness<=0.) return glass;
+    vec4 face=step(front,vec4(z));
+    float light=dot(face,core?orbit[5]:orbit[9]);
+    vec4 others=front+face*4.;
+    float edge=min(min(others.x,others.y),min(others.z,others.w))-z;
+    float shine=beam(8.*(z+.26*point.x-.51-.32*spin.z));
+    float tint=phase.z+.38*light+.16*z+.09*point.x+(core?0.:.43);
+    vec3 gem=jewel(tint)*(.26+.39*light+.28*z+.15*hit);
+    gem+=jewel(tint+.24)*(.09+shine*.49)+glass*.14;
+    gem+=vec3(.65,.86,1.)*(beam(39.*edge)+beam(29.*thickness))*(.53+.32*air+.18*hit);
+    return mix(glass,gem,fade*smoothstep(.0,.026,thickness));
+  }
+  #endif
+`
+
+// A full-resolution central square and one 22.5 degree sector, with two
+// texels of padding for bilinear filtering at each mirror boundary.
+export function crystalAtlas(gl, program, texture) {
+  const pg=program(gl, `
+    attribute vec2 pos;
+    void main(){ gl_Position=vec4(pos,0.,1.); }`, `
+    precision mediump float;
+    uniform vec4 origin;
+    uniform vec3 bands;
+    float beam(float x){return 1./(1.+x*x);}
+    ${crystalShader}
+    void main(){
+      vec2 p=(gl_FragCoord.xy-origin.xy)*origin.z;
+      vec2 spin=orbit[0].xy;
+      if(origin.w>0.) p=mat2(spin.x,-spin.y,spin.y,spin.x)*p;
+      gl_FragColor=vec4(kaleidoscope(p,bands.x,bands.y,bands.z),1.);
+    }`, ['pos'])
+  const origin=gl.getUniformLocation(pg,'origin')
+  const bands=gl.getUniformLocation(pg,'bands')
+  const orbit=gl.getUniformLocation(pg,'orbit[0]')
+  const fb=gl.createFramebuffer(), tex=texture(), triangle=gl.createBuffer()
+  let width, height
+  return (t, audio, w, h) => {
+    const scale=Math.min(w,h)/2, radius=Math.hypot(w,h)/2
+    const center=Math.ceil(.44*scale)+2, side=2*center
+    const left=Math.floor(.40*scale)-2
+    const wedge=Math.ceil(radius*.383)+4
+    const tw=side+Math.ceil(radius)-left+2, th=Math.max(side,wedge)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
+    gl.bindTexture(gl.TEXTURE_2D,tex)
+    gl.bindBuffer(gl.ARRAY_BUFFER,triangle)
+    if (width!==tw || height!==th) {
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,tw,th,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0)
+      // Clip the empty space above the diagonal edge of the wedge.
+      const top=x=>2*(x*.414214+5)/wedge-1
+      gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([
+        -1,-1, 3,-1, -1,3,
+        -1,-1, 1,-1, -1,top(left), 1,top(left+tw-side),
+      ]),gl.STATIC_DRAW)
+      width=tw
+      height=th
+    }
+    gl.useProgram(pg)
+    gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0)
+    const data=crystalFrame(gl,orbit,t)
+    gl.uniform3fv(bands,audio)
+    gl.viewport(0,0,side,side)
+    gl.uniform4f(origin,center,center,1/scale,0)
+    gl.drawArrays(gl.TRIANGLES,0,3)
+    gl.viewport(side,0,tw-side,wedge)
+    gl.uniform4f(origin,side-left,2,1/scale,1)
+    gl.drawArrays(gl.TRIANGLE_STRIP,3,4)
+    return {tex, map:[1/tw,1/th,scale,center],spin:[data[0],data[1],side-left,2]}
+  }
+}
+
 export function flowShader(name) {
   const live = Object.hasOwn(camera, name)
   return `
@@ -152,6 +323,7 @@ export function flowShader(name) {
       return mask*(1.-step(.501,max(abs(pos.x),abs(pos.y))));
     }` : ''}
     float beam(float x) { return 1./(1.+x*x); }
+    ${name === 'Crystal orbit' ? crystalShader : ''}
     vec3 flow(vec2 uv) {
       float t=score.x, low=score.y, hit=score.z, air=score.w;
       vec2 p=(uv-.5)*${live ? 'framing.xy' : 'vec2(3.55556,2.)'};

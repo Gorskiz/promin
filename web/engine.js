@@ -3,7 +3,7 @@ import { CELEBRATION_MS, newYearProject, drawMidnight } from './countdown.js'
 import { reactiveLayer, WallPulse } from './beat.js'
 import { drawMarkers, mapPoint } from './geometry.js'
 import { drawInteraction, modes } from './interaction.js'
-import { flowNames, liveFlowNames, flowKey, flowAudio, flowScore, flowShader, gridTable, silhouettes } from './flow.js'
+import { flowNames, liveFlowNames, flowKey, flowAudio, flowScore, flowShader, crystalFrame, crystalAtlas, gridTable, silhouettes } from './flow.js'
 import { createRack, rackSteps, sceneMixer } from './fx.js'
 
 export const W = 1280,
@@ -119,11 +119,13 @@ export function flowPreview(c, source, t, audio, time, motion, aspect = W/H) {
     const pg = program(gl, 'attribute vec2 p; varying vec2 uv; void main(){uv=.5+p*vec2(.5,-.5);gl_Position=vec4(p,0.,1.);}',
       'precision mediump float; varying vec2 uv; uniform sampler2D img;' + flowShader(source) +
       'void main(){gl_FragColor=vec4(flow(uv)*(1.+.22*score.z),1.);}', ['p'])
-    programs.set(source, { pg, score: gl.getUniformLocation(pg,'score'), framing: gl.getUniformLocation(pg,'framing') })
+    programs.set(source, { pg, score: gl.getUniformLocation(pg,'score'), framing: gl.getUniformLocation(pg,'framing'),
+      orbit: gl.getUniformLocation(pg,'orbit[0]') })
   }
-  const { pg, score, framing } = programs.get(source)
+  const { pg, score, framing, orbit } = programs.get(source)
   gl.useProgram(pg)
   if (framing) frameCamera(gl, framing, aspect)
+  if (orbit) crystalFrame(gl, orbit, t)
   if (motion) {
     preview.uploadMask ??= silhouettes(gl, makeTexture(gl))
     preview.uploadMask(time, motion)
@@ -668,11 +670,16 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
                         'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing','drift','spin'])
       locations[name] = gl.getUniformLocation(programId, name)
+    if (name === 'Crystal orbit') {
+      locations.orbit = gl.getUniformLocation(programId, 'orbit[0]')
+      locations.crystalMap = gl.getUniformLocation(programId, 'crystalMap')
+      locations.crystalSpin = gl.getUniformLocation(programId, 'crystalSpin')
+    }
     return locations
   }
   const normal = compileMesh('')
   const flows = new Map(), listen = flowAudio()
-  let audio, uploadMask, uploadGrid, displayAspect, opaqueMesh
+  let audio, uploadMask, uploadGrid, displayAspect, opaqueMesh, renderCrystal
   let linkedMesh, detailEnabled = false
   try {
     linkedMesh = compileMesh('#define WALL_PULSE 1\n#define DETAILS 1\n')
@@ -1254,7 +1261,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || [], aspect)) {
         paintCamera(ctx, aspect, p, time, clock, level, b)
       }
-    } else if (key) flowPreview(ctx, key, t, b.react ? audio : [0,0,0])
+    } else if (key) flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, null,
+      cameraAspect(s, displayAspect, b.span))
     else if (isPattern(b.source)) {
       const beats =
         b.react && clock.tempo ? ((time - clock.beatAt) * clock.tempo) / 60000 : (t * p.bpm) / 60
@@ -1480,7 +1488,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       p = {...p, surfaces:relaySurfaces(p.surfaces, elapsed, clock.motion?.length === 458, clips)}
     }
     if (!p.black) prepare(p.surfaces, !!scene.wallPulse)
-    let generated
+    let generated, crystal
     if (receiver && !relay && !takeover && !p.black && !p.grid) {
       planClips(p, output, editing, scene)
       const generator = scene !== p.scenes[p.active] ? (alternate ??= makePatterns(gl, texture)) : generate
@@ -1524,15 +1532,18 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         if (!raw) continue
         if (receiver && raw.source === 'Studio feed') raw = { source: 'Grid' }
         const { layer: b, level } = reactiveLayer(raw, clock, inputLevel)
+        if (b.opacity === 0 && flowNames.includes(b.source)) continue
         const key = plainQuad(s) && flowKey(b, p)
         const ungraded = neutralPicture && ungradedPanel(s,b)
         // Avoid discard and alpha blending on opaque tiles so the Mali GPU
         // can skip the background shader behind them. A panned or cropped
         // layer can expose the background and must use the normal shader.
         const opaque = simpleHDMI && !key && ungraded && plainQuad(s) && opaquePanel(b)
-        const variant = ungraded ? key + ':neutral' : key
+        const tiled = simpleHDMI && key === 'Crystal orbit' && b.span && ungraded
+        const variant = tiled ? key + ':tile' : ungraded ? key + ':neutral' : key
         if (key && !flows.has(variant)) {
           const flags = '#define FLOW 1\n' + (ungraded ? '#define NEUTRAL 1\n' : '') +
+            (tiled ? '#define CRYSTAL_TILE 1\n' : '') +
             (hdmi && key === 'Warehouse grid' ? '#define GRID_TABLE 1\n' : '') +
             (hdmi && key === 'Body kaleid' ? '#define FOLDED_ANGLE 1\n' : '')
           flows.set(variant, compileMesh(flags, key))
@@ -1558,8 +1569,26 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         gl.uniform4f(crop, 1, 1, 0, 0)
         gl.uniform4f(tile, 1, 1, 0, 0)
         if (key) {
-          if (b.source === 'Interactive') {
+          if (uniforms.framing)
             frameCamera(gl, uniforms.framing, cameraAspect(s, displayAspect, b.span))
+          if (uniforms.orbit) crystalFrame(gl, uniforms.orbit, t)
+          if (tiled) {
+            if (!crystal || crystal.t !== t || crystal.react !== b.react) {
+              renderCrystal ??= crystalAtlas(gl, program, texture)
+              if (blending) gl.disable(gl.BLEND)
+              crystal = renderCrystal(t, b.react ? audio : [0,0,0], canvas.width, canvas.height)
+              crystal.t = t
+              crystal.react = b.react
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+              gl.viewport(0, 0, canvas.width, canvas.height)
+              if (blending) gl.enable(gl.BLEND)
+              restoreMesh()
+            }
+            gl.bindTexture(gl.TEXTURE_2D, crystal.tex)
+            gl.uniform4fv(uniforms.crystalMap, crystal.map)
+            gl.uniform4fv(uniforms.crystalSpin, crystal.spin)
+          }
+          if (b.source === 'Interactive') {
             uploadMask ??= silhouettes(gl, texture())
             uploadMask(time, clock.motion)
           }

@@ -1,9 +1,11 @@
 # Run under the signed-in Windows account with this checkout and its Git credentials.
-param([switch]$CheckOnly)
+param([switch]$CheckOnly, [ValidatePattern('^[0-9a-f]{40}$')][string]$ActivateRevision)
 $ErrorActionPreference = 'Stop'
 Set-Location (Resolve-Path "$PSScriptRoot/../..")
 $local = (Resolve-Path .promin-local).Path
 function Test-K2BActivationPaused {
+    # A one-time, explicitly selected show update leaves the scheduled hold intact.
+    if ($ActivateRevision) { return $false }
     $hold = Join-Path $local 'k2-pause-until'
     if (!(Test-Path -LiteralPath $hold)) { return $false }
     $until = [DateTimeOffset]::Parse((Get-Content -Raw -LiteralPath $hold).Trim())
@@ -21,6 +23,7 @@ $options = @('-o','BatchMode=yes','-o','ConnectTimeout=8','-o','StrictHostKeyChe
 $line = git ls-remote --exit-code origin refs/heads/main
 if ($LASTEXITCODE -or $line -notmatch '^([0-9a-f]{40})\s') { throw 'Cannot read main' }
 $sha = $Matches[1]
+if ($ActivateRevision -and $ActivateRevision -ne $sha) { throw 'Requested revision is not the current main' }
 $installed = if (Test-Path "$local/k2-revision") { Get-Content "$local/k2-revision" }
 if ($installed -eq $sha) { return }
 if ((git rev-parse --verify --quiet refs/promin/k2-main) -ne $sha) {

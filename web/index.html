@@ -2,6 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark" />
+    <style>
+      html.starting-output { background: black; }
+      .starting-output body:not(.output) { visibility: hidden; }
+    </style>
+    <script>
+      if (Number(new URLSearchParams(location.search).get('output')))
+        document.documentElement.classList.add('starting-output')
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
     <title>Promin · Studio</title>

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("promin-update-" + [guid]::NewGuid())
 $scriptPath = Join-Path $PSScriptRoot '../deploy/k2b/update.ps1'
 function Invoke-UpdateCheck {
-    $result = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./deploy/k2b/update.ps1 -CheckOnly 2>&1
+    $result = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./deploy/k2b/update.ps1 -CheckOnly @args 2>&1
     if ($LASTEXITCODE) { throw "Update failed: $result" }
     return $result
 }
@@ -31,6 +31,10 @@ try {
     Save-TestChange web/engine.js
     Set-Content .promin-local/k2-pause-until ([DateTimeOffset]::Now.AddHours(1).ToString('o'))
     if (Invoke-UpdateCheck) { throw 'Hold ignored' }
+    if ((Invoke-UpdateCheck -ActivateRevision (git rev-parse HEAD)) -ne 'build') { throw 'Selected update blocked' }
+    $refused = $false
+    try { Invoke-UpdateCheck -ActivateRevision $installed } catch { $refused = $true }
+    if (!$refused -or (Invoke-UpdateCheck)) { throw 'One-time update did not respect the revision or hold' }
     Set-Content .promin-local/k2-pause-until ([DateTimeOffset]::Now.AddHours(-1).ToString('o'))
     if ((Invoke-UpdateCheck) -ne 'build') { throw 'Missed runtime update after hold' }
     git restore --source=$installed -- web/engine.js
