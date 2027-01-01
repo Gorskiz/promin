@@ -125,8 +125,33 @@ const url = process.env.PROMIN_TEST_URL
     }
     await page.waitForFunction(() => window.accentFrames >= 2)
     assert.equal(await page.evaluate(() => document.querySelector('#screen').getContext('webgl').getError()),0)
+    // With the server and display still alive, simulate a Chromium GPU reset.
+    // Check actual output pixels after recovery, not just the display heartbeat.
+    p.scenes[0].relay = false
+    p.surfaces[0].points = [[0,0],[1,0],[1,1],[0,1]]
+    p.scenes[0].layers.s = {source:'Prism descent',span:true,react:true}
+    await page.addInitScript(() => {
+      const draw = WebGLRenderingContext.prototype.drawArrays
+      WebGLRenderingContext.prototype.drawArrays = function(mode,start,count) {
+        draw.call(this,mode,start,count)
+        if (count > 1000 && this.canvas.id === 'screen' && !window.prismVisible) {
+          const pixels = new Uint8Array(1024*4)
+          this.readPixels(0,300,1024,1,this.RGBA,this.UNSIGNED_BYTE,pixels)
+          window.prismVisible = pixels.some((v,i) => i%4 !== 3 && v>80)
+        }
+      }
+    })
+    await save()
+    await page.reload()
+    await page.waitForFunction(() => window.prismVisible)
+    const reloaded = page.waitForEvent('load')
+    await page.evaluate(() => document.querySelector('#screen').getContext('webgl')
+      .getExtension('WEBGL_lose_context').loseContext())
+    await reloaded
+    await page.waitForFunction(() => window.prismVisible)
+    assert.deepEqual((await (await fetch(url+'state')).json()).project, p)
     assert.deepEqual(errors, [])
-    console.log('HDMI photo mapping, video playback and blackout passed')
+    console.log('HDMI mapping, video playback, blackout and GPU loss recovery passed')
   } finally {
     await browser.close()
   }

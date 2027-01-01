@@ -4,6 +4,8 @@
 export const prismName = 'Prism descent'
 const { sin, cos, PI, sqrt, floor, min, max } = Math
 const tau = PI*2
+const stride = 11
+const capacity = 12*14*12*3*stride
 const clamp = x => min(1,max(0,x))
 const random = n => {
   const x = sin(n*112.731+32.18)*43758.5453
@@ -52,8 +54,7 @@ const fragment = `
 // The GPU interpolates facet colors and reflections in perspective and
 // depth-tests the interlocking prisms in one draw.
 export function prismMesh() {
-  const stride=11
-  const buffer=new Float32Array(12*14*12*3*stride)
+  const buffer=new Float32Array(capacity)
   let cursor,scale,lightX,lightY,lightZ,gloss
   function facet(a,b,c,hue,energy,shine) {
     const ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2]
@@ -151,7 +152,16 @@ export function prismMesh() {
 export function prismRenderer(gl,program) {
   const pg=program(gl,vertex,fragment,['point','color','edge','glass'])
   const lens=gl.getUniformLocation(pg,'lens'), sparkle=gl.getUniformLocation(pg,'sparkle')
-  const mesh=gl.createBuffer(), build=prismMesh()
+  const build=prismMesh()
+  // Avoid reallocating a different size vertex store on every frame. Rotate
+  // through three fixed stores so the GPU can finish reading the last draw.
+  const meshes=Array.from({length:3},()=>{
+    const mesh=gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER,mesh)
+    gl.bufferData(gl.ARRAY_BUFFER,capacity*Float32Array.BYTES_PER_ELEMENT,gl.DYNAMIC_DRAW)
+    return mesh
+  })
+  let next=0
   return (t,audio,aspect,width,height) => {
     gl.viewport(0,0,width,height)
     gl.disable(gl.BLEND)
@@ -162,13 +172,14 @@ export function prismRenderer(gl,program) {
     gl.uniform2f(lens,min(1,1/aspect),min(1,aspect))
     gl.uniform2f(sparkle,.78+.36*audio[1],.74+.53*audio[2])
     const data=build(t,audio,min(width,height))
-    gl.bindBuffer(gl.ARRAY_BUFFER,mesh)
-    gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW)
+    gl.bindBuffer(gl.ARRAY_BUFFER,meshes[next])
+    next=(next+1)%meshes.length
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,data)
     for(let i=0;i<4;i++) {
       gl.enableVertexAttribArray(i)
-      gl.vertexAttribPointer(i,i===3?2:3,gl.FLOAT,false,44,i*12)
+      gl.vertexAttribPointer(i,i===3?2:3,gl.FLOAT,false,stride*4,i*12)
     }
-    gl.drawArrays(gl.TRIANGLES,0,data.length/11)
+    gl.drawArrays(gl.TRIANGLES,0,data.length/stride)
     gl.disableVertexAttribArray(2)
     gl.disableVertexAttribArray(3)
     gl.disable(gl.DEPTH_TEST)

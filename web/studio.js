@@ -239,6 +239,15 @@ async function poll() {
   try {
     const start = Date.now(),
       s = await request('state')
+    // Reload only a failed kiosk and only once its server is reachable.
+    // A fresh page also recreates the video planes and all GPU resources.
+    if (lostDisplay) {
+      if (performance.now() >= retryDisplayAt) {
+        retryDisplayAt = Infinity
+        location.reload()
+      }
+      return
+    }
     offset = s.now - (Date.now() + start) / 2
     displays = s.displays ?? []
     matchDisplay()
@@ -284,14 +293,31 @@ async function poll() {
   }
 }
 let motion = null, lastMotion = 0, hdmiDraft = null, signalsAt = -Infinity
+let lostDisplay = false, retryDisplayAt
 await poll()
 const kiosk = !!output && new URLSearchParams(location.search).has('kiosk')
-const draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null,
-  kiosk)
+function recoverDisplay() {
+  if (lostDisplay) return
+  lostDisplay = true
+  // Back off if the GPU process is still coming back up.
+  retryDisplayAt = Math.max(performance.now()+350, 3000)
+}
+if (kiosk) {
+  stage.addEventListener('webglcontextlost', recoverDisplay)
+  stage.addEventListener('webglcontextcreationerror', recoverDisplay)
+}
+let draw
+try {
+  draw = renderer(stage, (file) => file === 'studio-feed' ? file : media + '/' + file, null, null,
+    kiosk)
+} catch (error) {
+  if (!lostDisplay) throw error
+}
 if (output) {
   document.body.className = 'output'
   const desktopGPU = new URLSearchParams(location.search).has('gpu')
   const reportSize = () => {
+    if (lostDisplay) return
     const { clientWidth, clientHeight } = stage
     if (kiosk && !desktopGPU && clientWidth && clientHeight) {
       // Match the actual HDMI pixels on XGA projectors. A 16:9 buffer
@@ -359,6 +385,7 @@ function preview(time, mic) {
 }
 const projectFrame = projectionClock()
 function frame(time) {
+  if (lostDisplay) return
   requestAnimationFrame(frame)
   if (!output && time - last < 30) return
   if (kiosk && !projectFrame(time, now(), clock.beatAt)) return
