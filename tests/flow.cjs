@@ -307,6 +307,37 @@ async function main() {
         }
         if (!moves) throw Error('Static HDMI tile '+i)
       }
+      // Travel around an eleven-panel wall for a full cycle of shaders
+      // and accents, including clock jumps, camera loss and scene changes.
+      const relay = defaults()
+      relay.start = 0
+      relay.transition.type = 'cut'
+      relay.scenes[0].relay = true
+      relay.surfaces = Array.from({length:11},(_,i) => {
+        const id = 'pane'+i
+        for (const scene of relay.scenes) scene.layers[id] = {source:'Solid',color:'#ff0000'}
+        return {id,points:full.map(([x,y]) => [((i%4)+x*.94)/4,(Math.floor(i/4)+y*.91)/3])}
+      })
+      const saved = JSON.stringify(relay)
+      const batches = []
+      const drawArrays = gl.drawArrays.bind(gl)
+      gl.drawArrays = (...args) => { batches.push(gl.getParameter(gl.CURRENT_PROGRAM)); drawArrays(...args) }
+      const programs = new Set()
+      for (let step=0; step<36; step++) {
+        batches.length = 0
+        draw(relay,step*8000+3850,0,.8,false,{motion,bands:{bass:.8,kick:.42}})
+        if (batches.length <= 11 || batches.length > 14 || gl.getError())
+          throw Error('Expected staggered handoffs at step '+step+' got '+batches.length)
+        for (const pg of batches) programs.add(pg)
+      }
+      if (programs.size < 23) throw Error('Missing live or audio filters in relay')
+      draw(relay,292000,0,.7,false,{motion:[],bands:{bass:.7}})
+      if (JSON.stringify(relay) !== saved) throw Error('Relay changed saved layers')
+      relay.active = 1
+      draw(relay,293000)
+      const red = new Uint8Array(4)
+      gl.readPixels(100,660,1,1,gl.RGBA,gl.UNSIGNED_BYTE,red)
+      if (red[0] < 250 || red[1] > 3 || gl.getError()) throw Error('Relay leaked into next scene')
       return capture && proof.toDataURL()
     }, Boolean(process.env.FLOW_PROOF))
     assert.deepEqual(errors, [])

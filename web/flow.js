@@ -127,6 +127,7 @@ const camera = {
     return color*(.76+.24*smoothstep(.18,.32+air*.25,fract(45.*uv.y)))+rail*vec3(.74,1.,.91); `,
 }
 
+export const liveFlowNames = Object.keys(camera)
 export function flowKey(b, p) {
   if (flowNames.includes(b.source)) return b.source
   const mode = b.cameraMode || p.interaction?.mode

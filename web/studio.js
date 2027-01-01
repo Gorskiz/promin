@@ -1089,6 +1089,8 @@ function performTools() {
   el('h2', side, 'Playback')
   el('p', side, 'Next · ' + p.scenes[(p.active + 1) % p.scenes.length].name)
   field('Scene name', scene(), 'name')
+  toggle(side, 'Prism Relay', scene(), 'relay')
+  if (scene().relay) el('small', side, 'Live filters travel between surfaces. Turn off to show the saved layers.')
   field('Beats per minute', p, 'bpm', 'number', [30, 240, 1], true)
   micTools()
   field('Seconds per scene', p, 'seconds', 'number', [2, 86400, 1])

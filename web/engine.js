@@ -2,8 +2,8 @@ import { nyeNames, drawNYE } from './nye.js'
 import { CELEBRATION_MS, newYearProject, drawMidnight } from './countdown.js'
 import { reactiveLayer, WallPulse } from './beat.js'
 import { drawMarkers, mapPoint } from './geometry.js'
-import { drawInteraction } from './interaction.js'
-import { flowNames, flowKey, flowAudio, flowScore, flowShader, gridTable, silhouettes } from './flow.js'
+import { drawInteraction, modes } from './interaction.js'
+import { flowNames, liveFlowNames, flowKey, flowAudio, flowScore, flowShader, gridTable, silhouettes } from './flow.js'
 import { createRack, rackSteps, sceneMixer } from './fx.js'
 
 export const W = 1280,
@@ -389,6 +389,67 @@ const blackout = { source: 'Solid', color: '#000000' }
 // One or two handles are editing guides. Only a closed polygon can clip.
 const hasMask = s => s.mask?.length >= 3
 const plainQuad = s => !hasMask(s) && (!s.shape || s.shape === 'Quad')
+
+// Prism Relay is evaluated from the scene clock. No edits to saved layers,
+// timers on the phone, or repeated room writes are needed during the show.
+const relayLayer = Symbol('relayLayer')
+const relaySlide = Symbol('relaySlide')
+const relayCanvas = Symbol('relayCanvas')
+const relayDeck = liveFlowNames.flatMap((mode,i) => [flowNames[i],mode].filter(Boolean))
+const accents = [...modes.filter(name => !liveFlowNames.includes(name)), ...nyeNames,
+  'Prism','Orbit','Contour','Aurora', ...festive]
+const wrap = (i,n) => (i%n+n)%n
+function relaySurfaces(surfaces, elapsed, camera, clips) {
+  const ordered = surfaces.map(s => {
+    const [a,b,c,d] = s.points
+    const x = (a[0]+b[0]+c[0]+d[0])/4-.5, y = (a[1]+b[1]+c[1]+d[1])/4-.5
+    const area = Math.abs((a[0]-c[0])*(b[1]-d[1])-(a[1]-c[1])*(b[0]-d[0]))/2
+    // Project the clockwise tangent onto the local axes of a rotated quad.
+    const along = point => x*(point[1]-a[1])-y*(point[0]-a[0])
+    const u = along(b), v = along(d), vertical = Math.abs(v)>Math.abs(u)
+    return {s, area, angle:Math.atan2(y,x), vertical, sign:(vertical ? v : u)<0 ? -1 : 1}
+  })
+  const small = ordered.filter(o => o.area < .1 && plainQuad(o.s)).sort((a,b) => a.area-b.area)
+  const ranks = new Map(ordered.sort((a,b) => a.angle-b.angle).map((o,i) => [o.s,i]))
+  const turns = elapsed/8
+  const result = []
+  // Preserve painter order. Stagger the changeovers so one panel receives
+  // the previous panel's look with its animation phase still running.
+  for (const s of surfaces) {
+    const rank = ranks.get(s), o = ordered[rank]
+    const phase = turns - rank/ordered.length
+    const step = Math.floor(phase)
+    const progress = Math.min(1,(phase-step)*Math.min(5,ordered.length*.72))
+    const amount = progress*progress*(3-2*progress)
+    function panel(turn, shift) {
+      const pick = turn-rank
+      let name = relayDeck[wrap(pick,relayDeck.length)]
+      if (!camera && liveFlowNames.includes(name)) name = flowNames[wrap(pick,flowNames.length)]
+      let canvas = false
+      // Keep CPU-painted accents on one small panel. Reuse mapped Tides
+      // on a second panel without loading the whole video library.
+      if (o === small[0] && wrap(turn,2) === 0) {
+        const guest = accents[wrap(turn/2,accents.length)]
+        if (camera || !modes.includes(guest)) {
+          name = guest
+          canvas = true
+        }
+      } else if (o === small[1] && clips.length && wrap(turn,2) === 1) {
+        name = clips[wrap((turn-1)/2,clips.length)]
+      }
+      const live = modes.includes(name) || liveFlowNames.includes(name)
+      const layer = {source:live ? 'Interactive' : name, cameraMode:live ? name : undefined,
+        react:true, color:'#51ffd5', [relayCanvas]:canvas}
+      result.push({...s,[relayLayer]:layer,[relaySlide]:{vertical:o.vertical,shift:shift*o.sign}})
+    }
+    if (plainQuad(s) && !s.mesh && !s.curves && !s.bendX && !s.bendY &&
+        !s.left && !s.right && !s.top && !s.bottom && !s.blank && amount<1) {
+      panel(step-1,amount)
+      if (amount>0) panel(step,amount-1)
+    } else panel(step,0)
+  }
+  return result
+}
 
 export function clipAreas(p, output, scene = p.scenes[p.active]) {
   const areas = new Map()
@@ -1076,7 +1137,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   const panels = new Map()
   function panelContext(s, b) {
     if (!hdmi || b.span || !plainQuad(s) || s.mesh || s.curves || s.bendX || s.bendY ||
-        !(b.source === 'Iris Engine' || b.source === 'Interactive')) return ctx
+        !(b[relayCanvas] || b.source === 'Iris Engine' || b.source === 'Interactive')) return ctx
     const points = s.points
     const edge = (i,j) => Math.hypot((points[i][0]-points[j][0])*canvas.width,
       (points[i][1]-points[j][1])*canvas.height)
@@ -1124,6 +1185,10 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const key = flowKey(b, p)
     if (b.source === 'Interactive') {
       const aspect = cameraAspect(s, displayAspect, b.span)
+      if (b[relayCanvas]) {
+        ctx.fillStyle = '#030611'
+        ctx.fillRect(0,0,W,H)
+      }
       if (!key || !flowPreview(ctx, key, t, b.react ? audio : [0,0,0], time, clock.motion || [], aspect)) {
         ctx.translate(W/2, H/2)
         ctx.scale(Math.min(1, W/H/aspect), Math.min(1, aspect*H/W))
@@ -1184,15 +1249,19 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             [1, 1],
             [0, 1],
           ]) {
-            const u = (i + x) / n,
-              v = (j + y) / n,
-              f = Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
+            const slide = s[relaySlide]
+            const dx = slide && !slide.vertical ? slide.shift : 0
+            const dy = slide?.vertical ? slide.shift : 0
+            const u = Math.max(0,dx) + (i+x)/n*(1-Math.abs(dx))
+            const v = Math.max(0,dy) + (j+y)/n*(1-Math.abs(dy))
+            const f = Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
             const xy = map(u + f * (s.bendX || 0), v + f * (s.bendY || 0))
-            data.push(...mapPoint(s, u, v, xy), xy[2], u, v)
+            data.push(...mapPoint(s, u, v, xy), xy[2], u-dx, v-dy)
           }
 
       ranges.set(s, { start, count: data.length / 5 - start })
     }
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
     gl.bufferData(
       gl.ARRAY_BUFFER,
       new Float32Array(data),
@@ -1254,7 +1323,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       waves[i*3+1] = hue
       waves[i*3+2] = strength
     }
-    const projected = hdmi && live && !mix && !steps?.length && direct(p, output, time, inputLevel, clock, used)
+    const projected = hdmi && live && !p.scenes[p.active].relay && !mix && !steps?.length && direct(p, output, time, inputLevel, clock, used)
     if (!projected && plane?.isConnected) {
       releaseLoop()
       plane.remove()
@@ -1262,7 +1331,6 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       planeSource = null
       canvas.style.visibility = ''
     }
-    if (!projected && !p.black) prepare(p.surfaces, !!(p.scenes[p.active].wallPulse || mix?.to.scene.wallPulse || mix?.from.scene.wallPulse))
     let slot = 0
     if (directFade) {
       drawScene(p, mix.from.scene, mix.from.start, null, time, output, inputLevel,
@@ -1330,7 +1398,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   }
 
   function opaquePanel(b) {
-    return !b.span && (b.source === 'Iris Engine' ||
+    return !b.span && (b[relayCanvas] || b.source === 'Iris Engine' ||
       (!b.beats && !b.contour && movies.get(b.source)?.frames &&
         (b.zoom ?? 1) >= 1 && !b.panX && !b.panY))
   }
@@ -1342,8 +1410,15 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     ready = true
     let sharedFrame = false
     const elapsed = Math.max(0, (time - start) / 1000)
+    const relay = scene.relay && !takeover && !p.black && !p.grid
+    if (relay) {
+      const clips = Object.values(scene.layers).map(b => b?.source)
+        .filter(file => movies.get(file)?.frames)
+      p = {...p, surfaces:relaySurfaces(p.surfaces, elapsed, clock.motion?.length === 458, clips)}
+    }
+    if (!p.black) prepare(p.surfaces, !!scene.wallPulse)
     let generated
-    if (receiver && !takeover && !p.black && !p.grid) {
+    if (receiver && !relay && !takeover && !p.black && !p.grid) {
       planClips(p, output, editing, scene)
       const generator = scene !== p.scenes[p.active] ? (alternate ??= makePatterns(gl, texture)) : generate
       generated = generator(p, scene, output, elapsed)
@@ -1369,7 +1444,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     // lets early depth rejection skip every covered background pixel.
     const frontFirst = simpleHDMI && hasDepth && !p.grid && !p.black && p.surfaces.length > 1 &&
       p.surfaces.every(s => {
-        const b = scene.layers[s.id]
+        const b = s[relayLayer] || scene.layers[s.id]
         return b && !s.blank && plainQuad(s) && !s.mesh && !s.curves && !s.bendX && !s.bendY &&
           !b.routes?.length && ungradedPanel(s,b) && (flowKey(b,p) || opaquePanel(b))
       })
@@ -1382,7 +1457,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         const s = p.surfaces[frontFirst ? p.surfaces.length - 1 - i : i]
         if (s.hidden || (s.output && s.output !== output) || (p.solo && p.solo !== s.id)) continue
         const blank = s.blank && !p.grid
-        let raw = p.grid ? { source: 'Grid' } : blank ? blackout : scene.layers[s.id]
+        let raw = p.grid ? { source: 'Grid' } : blank ? blackout : s[relayLayer] || scene.layers[s.id]
         if (!raw) continue
         if (receiver && raw.source === 'Studio feed') raw = { source: 'Grid' }
         const { layer: b, level } = reactiveLayer(raw, clock, inputLevel)
@@ -1558,7 +1633,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           gl.bindTexture(gl.TEXTURE_2D, scratch)
           paint(p, s, b, t, time, used, clock, level)
         }
-        const reactiveMedia = b.react && !isPattern(b.source)
+        const reactiveMedia = b.react && (b[relayCanvas] || !isPattern(b.source))
         gl.uniform1f(bass, reactiveMedia && !(scene.wallPulse && b.contour) ? level : 0)
         gl.uniform1f(
           opacity,
