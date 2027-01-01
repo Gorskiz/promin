@@ -23,6 +23,12 @@ Environment=PROMIN_USB_MIC=1 PROMIN_USB_CAMERA=1
 
 The desktop task **Promin K2B main** checks GitHub every minute while Windows is signed in and awake. It builds the committed Rust server and bundled web files, then transfers the executable through SSH on Tailscale. The board keeps the previous executable and a copy of the room when present. Expect a brief interruption during activation. System services and provisioning scripts are installed separately.
 
+Changes outside `Cargo.toml`, `Cargo.lock`, `src` and `web` skip activation and leave HDMI running. To protect a live set from automatic deployments, run this from the Windows checkout with the desired number of hours. After expiration the next scheduled check picks up the latest main. The player, phone controls and armed cues keep running during the hold.
+
+~~~powershell
+Set-Content -LiteralPath .promin-local/k2-pause-until -Encoding ascii -Value ([DateTimeOffset]::Now.AddHours(8).ToString('o'))
+~~~
+
 To roll back, pause the task and run this as the Promin SSH account.
 
 ~~~sh

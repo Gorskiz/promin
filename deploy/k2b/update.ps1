@@ -1,7 +1,15 @@
 # Run under the signed-in Windows account with this checkout and its Git credentials.
+param([switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location (Resolve-Path "$PSScriptRoot/../..")
 $local = (Resolve-Path .promin-local).Path
+function Test-K2BActivationPaused {
+    $hold = Join-Path $local 'k2-pause-until'
+    if (!(Test-Path -LiteralPath $hold)) { return $false }
+    $until = [DateTimeOffset]::Parse((Get-Content -Raw -LiteralPath $hold).Trim())
+    return [DateTimeOffset]::Now -lt $until
+}
+if (Test-K2BActivationPaused) { return }
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
 $env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
@@ -13,12 +21,24 @@ $options = @('-o','BatchMode=yes','-o','ConnectTimeout=8','-o','StrictHostKeyChe
 $line = git ls-remote --exit-code origin refs/heads/main
 if ($LASTEXITCODE -or $line -notmatch '^([0-9a-f]{40})\s') { throw 'Cannot read main' }
 $sha = $Matches[1]
-if ((Test-Path "$local/k2-revision") -and (Get-Content "$local/k2-revision") -eq $sha) { return }
-git fetch -q --no-tags origin refs/heads/main:refs/promin/k2-main
-if ($LASTEXITCODE -or (git rev-parse refs/promin/k2-main) -ne $sha) { throw 'Fetch failed or main changed' }
+$installed = if (Test-Path "$local/k2-revision") { Get-Content "$local/k2-revision" }
+if ($installed -eq $sha) { return }
+if ((git rev-parse --verify --quiet refs/promin/k2-main) -ne $sha) {
+    git fetch -q --no-tags origin refs/heads/main:refs/promin/k2-main
+    if ($LASTEXITCODE -or (git rev-parse refs/promin/k2-main) -ne $sha) { throw 'Fetch failed or main changed' }
+}
+# Replacing the server restarts the HDMI session. Compare exactly the inputs
+# shipped to the board, keeping the installed SHA accurate on a skipped build.
+$inputs = @('Cargo.toml','Cargo.lock','src','web')
+if ($installed -match '^[0-9a-f]{40}$' -and (git rev-parse --verify --quiet "$installed^{commit}")) {
+    git diff --quiet --no-ext-diff $installed $sha -- @inputs
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -ne 1) { throw 'Failed to compare projector sources' }
+}
+if ($CheckOnly) { return 'build' }
 $source = "$local/k2-target/source-$sha"
 New-Item -Force -ItemType Directory $source | Out-Null
-git archive -o "$local/k2.tar" $sha Cargo.toml Cargo.lock src web
+git archive -o "$local/k2.tar" $sha @inputs
 if ($LASTEXITCODE) { throw 'Archive failed' }
 tar.exe -xf "$local/k2.tar" -C $source
 if ($LASTEXITCODE) { throw 'Extract failed' }
@@ -36,6 +56,8 @@ foreach ($file in 'engine.js','studio.js') {
 $hash = (Get-FileHash $binary).Hash.ToLowerInvariant()
 scp @options $binary "${target}:incoming"
 if ($LASTEXITCODE) { throw 'Transfer failed' }
+# The operator may have started a hold while the build was running.
+if (Test-K2BActivationPaused) { return }
 $activate = @'
 set -eu
 test "$(sha256sum incoming | cut -d ' ' -f1)" = HASH
