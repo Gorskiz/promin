@@ -5,6 +5,7 @@ import { drawMarkers, mapPoint } from './geometry.js'
 import { drawInteraction, modes } from './interaction.js'
 import { flowNames, liveFlowNames, flowKey, flowAudio, flowScore, flowShader, crystalFrame, crystalAtlas, gridTable, silhouettes } from './flow.js'
 import { createRack, rackSteps, sceneMixer } from './fx.js'
+import { prismName, prismRenderer } from './prism.js'
 
 export const W = 1280,
   H = 720,
@@ -108,13 +109,23 @@ export function flowPreview(c, source, t, audio, time, motion, aspect = W/H) {
     canvas.height = 270
     const gl = canvas.getContext('webgl', { antialias: false, alpha: false })
     if (!gl) return
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    const triangle = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, triangle)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW)
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
-    preview = { gl, programs: new Map() }
+    preview = { gl, triangle, programs: new Map() }
   }
   const { gl, programs } = preview
+  if (source === prismName) {
+    preview.prism ??= prismRenderer(gl, program)
+    preview.prism(t, audio, aspect, gl.canvas.width, gl.canvas.height)
+    gl.disableVertexAttribArray(1)
+    gl.bindBuffer(gl.ARRAY_BUFFER, preview.triangle)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    c.drawImage(gl.canvas, 0, 0, W, H)
+    return true
+  }
   if (!programs.has(source)) {
     const pg = program(gl, 'attribute vec2 p; varying vec2 uv; void main(){uv=.5+p*vec2(.5,-.5);gl_Position=vec4(p,0.,1.);}',
       'precision mediump float; varying vec2 uv; uniform sampler2D img;' + flowShader(source) +
@@ -720,6 +731,36 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     gl.useProgram(pg)
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0)
+  }
+  let prism, prismTarget
+  function drawPrism(t, bands, aspect) {
+    prism ??= prismRenderer(gl, program)
+    prism(t, bands, aspect, canvas.width, canvas.height)
+    restoreMesh()
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12)
+  }
+  // Render the wall directly on HDMI. Mapped quads and decks can sample the
+  // same 3D scene through a texture, with a private depth buffer for its glass.
+  function prismTexture(t, bands, aspect, fb, blending, depth) {
+    prismTarget ??= { fb:gl.createFramebuffer(), depth:gl.createRenderbuffer(), tex:texture() }
+    const target=prismTarget
+    gl.bindFramebuffer(gl.FRAMEBUFFER,target.fb)
+    gl.bindTexture(gl.TEXTURE_2D,target.tex)
+    if (target.w !== canvas.width || target.h !== canvas.height) {
+      target.w=canvas.width
+      target.h=canvas.height
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,target.w,target.h,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target.tex,0)
+      gl.bindRenderbuffer(gl.RENDERBUFFER,target.depth)
+      gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,target.w,target.h)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,target.depth)
+      gl.bindRenderbuffer(gl.RENDERBUFFER,null)
+    }
+    drawPrism(t, bands, aspect)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
+    if (viewport) gl.viewport(...viewport)
+    if (blending) gl.enable(gl.BLEND)
+    if (depth) gl.enable(gl.DEPTH_TEST)
   }
   const showTexture = texture(),
     scratch = texture(),
@@ -1488,7 +1529,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
       p = {...p, surfaces:relaySurfaces(p.surfaces, elapsed, clock.motion?.length === 458, clips)}
     }
     if (!p.black) prepare(p.surfaces, !!scene.wallPulse)
-    let generated, crystal
+    let generated, crystal, prismFrame
     if (receiver && !relay && !takeover && !p.black && !p.grid) {
       planClips(p, output, editing, scene)
       const generator = scene !== p.scenes[p.active] ? (alternate ??= makePatterns(gl, texture)) : generate
@@ -1511,6 +1552,18 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
     const brightness = Math.max(0, Math.min(3, p.intensity ?? 1))
     const neutralPicture = brightness === 1 && (p.saturation ?? 1) === 1
     const simpleHDMI = hdmi && neutralPicture && !scene.wallPulse && !takeover && !fb && fade === undefined
+    if (simpleHDMI && hasDepth && !relay && !p.grid && !p.black && !p.solo) {
+      const wall=p.surfaces[0], layer=wall && scene.layers[wall.id]
+      if (layer?.source === prismName && layer.span && !layer.routes?.length &&
+          !wall.hidden && !wall.blank && (!wall.output || wall.output === output) &&
+          ungradedPanel(wall,layer) && plainQuad(wall) && !wall.mesh && !wall.curves &&
+          !wall.bendX && !wall.bendY && wall.points.every(([x,y],i)=>x===full[i][0] && y===full[i][1]) &&
+          p.surfaces.slice(1).every(s=>!s.blank && scene.layers[s.id]?.opacity===0 && !scene.layers[s.id].routes?.length)) {
+        drawPrism(elapsed*(layer.speed ?? 1),layer.react ? audio : [0,0,0],displayAspect)
+        gl.enable(gl.BLEND)
+        return true
+      }
+    }
     // Opaque panels all have the same depth. Drawing the top one first
     // lets early depth rejection skip every covered background pixel.
     const frontFirst = simpleHDMI && hasDepth && !p.grid && !p.black && p.surfaces.length > 1 &&
@@ -1572,6 +1625,14 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
           if (uniforms.framing)
             frameCamera(gl, uniforms.framing, cameraAspect(s, displayAspect, b.span))
           if (uniforms.orbit) crystalFrame(gl, uniforms.orbit, t)
+          if (key === prismName) {
+            const aspect=cameraAspect(s,displayAspect,b.span)
+            if (!prismFrame || prismFrame.t!==t || prismFrame.aspect!==aspect || prismFrame.react!==b.react) {
+              prismTexture(t,b.react ? audio : [0,0,0],aspect,fb,blending,frontFirst)
+              prismFrame={t,aspect,react:b.react}
+            }
+            gl.bindTexture(gl.TEXTURE_2D,prismTarget.tex)
+          }
           if (tiled) {
             if (!crystal || crystal.t !== t || crystal.react !== b.react) {
               renderCrystal ??= crystalAtlas(gl, program, texture)
@@ -1601,6 +1662,8 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             uploadGrid ??= gridTable(gl, texture())
             uploadGrid(uniforms.drift, score)
           }
+          // Prism lighting already includes the kick in the 3D pass.
+          if (key === prismName) score[2] = 0
           gl.uniform4fv(uniforms.score, score)
           needsBlend = !ungraded || fade !== undefined
         } else if (

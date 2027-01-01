@@ -89,6 +89,18 @@ async function main() {
         }
         const quiet = frame(0,0), loud = frame(.92,.45)
         if (difference(quiet,loud) < 1) throw Error(name+' did not respond to audio')
+        if (name === 'Prism descent') {
+          for (const ms of [8000, 60000, 3600000, 7200000]) {
+            if (difference(quiet,frame(0,0,[],3200+ms)) < 10)
+              throw Error('Repeating prism scene at '+ms)
+          }
+          const start=frame(0,0,[],0), next=frame(0,0,[],.1)
+          if (difference(start,next)>1) throw Error('Discontinuous prism travel')
+          b.span=false
+          const delta=difference(loud,frame(.92,.45))
+          if (delta>3) throw Error('Mapped prism differs from wall by '+delta)
+          b.span=true
+        }
         if (name === 'Crystal orbit') {
           const animated = frame(.92,.45,motion,11200)
           if (difference(loud,animated) < 10) throw Error('Crystal orbit repeated after eight seconds')
@@ -368,6 +380,13 @@ async function main() {
       batches.length=0
       draw(relay,294000,1,.7,false,{bands:{bass:.6,kick:.5}})
       if (batches.length!==3 || gl.getError()) throw Error('Expected two atlas draws and one wall draw')
+      for (const layer of Object.values(relay.scenes[1].layers)) layer.source='Prism descent'
+      batches.length=0
+      draw(relay,295000,1,.7,false,{bands:{bass:.7,kick:.45}})
+      if (batches.length!==1 || gl.getError()) throw Error('Expected one 3D prism draw on the wall')
+      draw({...relay,black:true},295100,1)
+      gl.readPixels(512,384,1,1,gl.RGBA,gl.UNSIGNED_BYTE,red)
+      if (red[0] || red[1] || red[2]) throw Error('Prism scene ignored blackout')
       draw({...relay,newYearAt:600000},300000,1)
       if (!canvas.classList.contains('midnight') || gl.getError()) throw Error('Countdown takeover failed')
       return capture && proof.toDataURL()

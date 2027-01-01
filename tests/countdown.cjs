@@ -121,7 +121,7 @@ async function render() {
     await page.route('http://promin.test/**', (route) => {
       const file = new URL(route.request().url()).pathname.slice(1)
       if (!file) return route.fulfill({ contentType: 'text/html', body: '<canvas></canvas>' })
-      if (!['engine.js', 'countdown.js', 'nye.js', 'patterns.js', 'beat.js', 'geometry.js', 'fx.js', 'interaction.js', 'flow.js', 'acid.js'].includes(file)) return route.abort()
+      if (!['engine.js', 'countdown.js', 'nye.js', 'patterns.js', 'beat.js', 'geometry.js', 'fx.js', 'interaction.js', 'flow.js', 'acid.js', 'prism.js'].includes(file)) return route.abort()
       return route.fulfill({ contentType: 'text/javascript', body: read(file) })
     })
     await page.goto('http://promin.test/')
