@@ -460,6 +460,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/spray", post(live::spray))
         .route("/monitor", get(live::monitor))
         .route(
+            "/rooms",
+            get(|| async { Html(include_str!("../web/rooms.html")) }),
+        )
+        .route(
             "/pair.svg",
             get(|State(s): State<Shared>| async move {
                 (

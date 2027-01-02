@@ -1,6 +1,6 @@
 import { audioTools, layerAudioTools, updateAudio } from './audio-tools.js'
 import { mapTools as advancedMapping } from './map-tools.js'
-import { mappedWarp } from './geometry.js'
+import { mappedWarp, shapeSurface, scalePoints } from './geometry.js'
 import { paintLayer, sprayTools } from './spray.js'
 import { cameraTools, partyTools, readMotion, stopPhoneCamera } from './camera.js'
 import { drawInteraction, partyModes, cols, rows } from './interaction.js'
@@ -44,6 +44,7 @@ const stage = $('screen'),
   content = $('content'),
   panel = $('panel')
 const output = Number(new URLSearchParams(location.search).get('output')) || 0
+if (window !== window.top) document.documentElement.classList.add('embedded')
 let view = output || 1,
   mode = 'map',
   sel = 0,
@@ -179,7 +180,7 @@ function restore(from, to) {
   if (!from.length || recording) return
   to.push(copy(p))
   p = { ...from.pop(), rev: p.rev }
-  sel = 0
+  sel = Math.min(sel, p.surfaces.length - 1)
   masking = false
   ui()
   queue()
@@ -532,22 +533,27 @@ function go(i) {
     p.solo = null
   })
 }
-function addSurface(duplicate, blank = false) {
+function addSurface(duplicate, blank = false, preset, stack = false) {
   change(() => {
     const id = 's' + Date.now(),
       s = duplicate
         ? copy(surface())
         : { points: copy(full).map(([x, y]) => [0.25 + x * 0.5, 0.25 + y * 0.5]) }
+    if (preset) {
+      const center = mappedWarp(surface(), warp)(.5, .5)
+      Object.assign(s, shapeSurface(preset, frameWidth, frameHeight, center))
+    }
     s.id = id
     if (blank) s.blank = true
-    s.name = (s.blank ? 'Blank ' : 'Surface ') + (p.surfaces.length + 1)
+    s.name = (preset || (s.blank ? 'Blank' : 'Surface')) + ' ' + (p.surfaces.length + 1)
     s.locked = false
-    if (duplicate) s.points = s.points.map(([x, y]) => [x * 0.94 + 0.055, y * 0.94 + 0.05])
+    if (duplicate && !stack) s.points = s.points.map(([x, y]) => [x * 0.94 + 0.055, y * 0.94 + 0.05])
     for (const c of p.scenes)
       c.layers[id] = duplicate
         ? copy(c.layers[surface().id])
         : { source: 'Contour', color: '#f79b76' }
-    if (blank) p.solo = null
+    if (blank || preset || stack) p.solo = null
+    if (preset || stack) all = false
     sel = p.surfaces.push(s) - 1
     mode = 'map'
     masking = false
@@ -566,7 +572,30 @@ function move(dx, dy, whole = false) {
   }
   return false
 }
+function shapeTools(s) {
+  el('h2', side, 'Add shape')
+  const grid = el('div', side)
+  grid.className = 'shape-grid'
+  for (const name of ['Circle', 'Square', 'Triangle', 'Pentagon', 'Hexagon', 'Octagon']) {
+    const b = button(grid, '', () => addSurface(false, false, name))
+    const icon = el('i', b)
+    const vertices = localOutline(shapeSurface(name, 1, 1))
+    icon.style.clipPath = 'polygon(' + vertices.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(',') + ')'
+    el('span', b, name)
+  }
+  if (s.locked || s.hidden) return
+  const actions = row(side)
+  button(actions, 'Stack copy', () => addSurface(true, false, null, true))
+  for (const [label, factor] of [['−10%', .9], ['+10%', 1.1]]) {
+    button(actions, label, () => {
+      const points = scalePoints(s.points, factor)
+      if (valid(points)) change(() => (s.points = points), true)
+    }).disabled = !valid(scalePoints(s.points, factor))
+  }
+  toggle(row(side), 'Keep proportions', s, 'proportional')
+}
 function mapTools(s) {
+  shapeTools(s)
   field('Surface name', s, 'name')
   const line = row(side)
   toggle(line, 'Lock', s, 'locked')
@@ -609,7 +638,7 @@ function mapTools(s) {
       if (recording) return
       // Keep the tapped element in place through a burst of nudges.
       const before = copy(p)
-      if (!move(x / W, y / H)) return
+      if (!move(x / frameWidth, y / frameHeight, s.proportional)) return
       history.push(before)
       future = []
       $('undo').disabled = false
@@ -1179,6 +1208,7 @@ function performTools() {
 }
 function ui() {
   if (output) return
+  if (surface().locked || surface().hidden) masking = false
   $('boardCameraStop')?.remove()
   if (usbCamera && usbCamera !== 'off') {
     const foot = document.querySelector('#stage .foot')
@@ -1195,14 +1225,16 @@ function ui() {
   for (const id of ['grid', 'snap', 'all', 'zoom']) $(id).hidden = mode === 'perform'
   $('black').textContent = p.black ? 'Restore' : 'Blackout'
   $('hint').textContent = masking
-    ? 'Tap inside the surface to place mask points'
+    ? 'Tap to add a point · Drag a point to adjust'
     : mode === 'perform'
       ? 'Geometry protected · ' + scene().name
       : surface().locked
         ? 'Locked'
         : all
           ? 'Move unlocked surfaces together'
-          : 'Drag a corner or move the surface'
+          : surface().proportional
+            ? 'Drag to move · Drag a corner to resize'
+            : 'Drag a corner or move the surface'
   el('h2', list, mode === 'perform' ? 'Running order' : 'Surfaces')
   if (mode === 'perform') {
     p.scenes.forEach((c, i) =>
@@ -1262,7 +1294,7 @@ function ui() {
     for (const surf of p.surfaces) {
       if (surf.hidden) continue
       ctx.beginPath()
-      surf.points.forEach(([x, y]) => ctx.lineTo(x * 112, y * 63))
+      outline(surf).forEach(([x, y]) => ctx.lineTo(x * 112, y * 63))
       ctx.closePath()
       ctx.strokeStyle = surf.blank ? '#000' : s.layers[surf.id].color || '#fff'
       ctx.stroke()
@@ -1280,6 +1312,19 @@ function ui() {
   strip.scrollLeft = scroll
   overlay()
 }
+function localOutline(s) {
+  if (s.shape === 'Ellipse')
+    return Array.from({ length: 64 }, (_, i) => {
+      const a = i * Math.PI / 32
+      return [.5 + .5 * Math.cos(a), .5 + .5 * Math.sin(a)]
+    })
+  if (s.shape === 'Triangle') return [[.5, 0], [1, 1], [0, 1]]
+  return s.mask?.length >= 3 && !s.cut && !s.round ? s.mask : full
+}
+function outline(s) {
+  const project = mappedWarp(s, warp)
+  return localOutline(s).map(([x, y]) => project(x, y))
+}
 function overlay() {
   svg.replaceChildren()
   if (mode === 'perform' || p.black || output) return
@@ -1294,7 +1339,7 @@ function overlay() {
   p.surfaces.forEach((s, i) => {
     if (s.hidden || (s.output && s.output !== view)) return
     const a = node('polygon', {
-      points: s.points.map(([x, y]) => [x * W, y * H].join(',')).join(' '),
+      points: outline(s).map(([x, y]) => [x * W, y * H].join(',')).join(' '),
       stroke: i === sel ? '#a5caff' : '#ffffff88',
       'stroke-width': size * 1.5,
       fill: 'transparent',
@@ -1304,7 +1349,7 @@ function overlay() {
   const s = surface()
   if (s.hidden || (s.output && s.output !== view) || s.locked) return
   const project = mappedWarp(s, warp)
-  if (masking && s.mask?.length)
+  if (masking && s.mask?.length) {
     node('polygon', {
       points: s.mask
         .map(([x, y]) => {
@@ -1316,6 +1361,15 @@ function overlay() {
       'stroke-width': 2 * size,
       fill: '#ffa07022',
     })
+    s.mask.forEach(([u, v], i) => {
+      const [x, y] = project(u, v)
+      node('circle', {
+        cx: x * W, cy: y * H, r: 6 * size, fill: '#ffab88',
+        stroke: 'transparent', 'stroke-width': 24 * size,
+      }).dataset.vertex = i
+    })
+  }
+  if (masking) return
   s.points.forEach(([x, y], i) => {
     node('circle', {
       cx: x * W,
@@ -1366,6 +1420,14 @@ svg.onpointerdown = (e) => {
   if (masking) {
     const s = surface(),
       pt = invert(s, x, y)
+    if (s.locked || s.hidden) return
+    if (e.target.dataset.vertex !== undefined) {
+      const vertex = +e.target.dataset.vertex
+      const [a, b] = mappedWarp(s, warp)(...s.mask[vertex])
+      drag = { vertex, dx: x - a, dy: y - b, initial: copy(p), pointer: e.pointerId }
+      svg.setPointerCapture(e.pointerId)
+      return
+    }
     if (pt.every((v) => v >= 0 && v <= 1))
       change(() => {
         s.mask ??= []
@@ -1397,7 +1459,18 @@ svg.onpointerdown = (e) => {
 svg.onpointermove = (e) => {
   if (!drag || e.pointerId !== drag.pointer) return
   let [x, y] = point(e)
-  if (!drag.whole && !all) {
+  if (drag.vertex !== undefined) {
+    const pt = invert(surface(), x - drag.dx, y - drag.dy)
+    if (pt.every(Number.isFinite)) surface().mask[drag.vertex] = pt.map(clamp)
+  } else if (!drag.whole && !all && surface().proportional) {
+    const start = drag.initial.surfaces[sel].points
+    const [a, b] = start[corner], [c, d] = start[(corner + 2) % 4]
+    const dx = (a - c) * frameWidth, dy = (b - d) * frameHeight
+    const factor = 1 + 2 * ((x - drag.x) * frameWidth * dx + (y - drag.y) * frameHeight * dy) /
+      (dx * dx + dy * dy)
+    const points = scalePoints(start, factor)
+    if (factor > 0 && valid(points)) surface().points = points
+  } else if (!drag.whole && !all) {
     x -= drag.dx
     y -= drag.dy
     const targets = p.surfaces
@@ -1603,6 +1676,13 @@ function realign() {
 }
 $('room').onclick = () => {
   dialog('Room project')
+  if (window === window.top) {
+    button(content, 'Control two rooms', async () => {
+      await save()
+      if (dirty || saving || conflict || recording) return say('Finish saving or recording first.')
+      location.assign('rooms')
+    })
+  }
   field('Name', p, 'name', 'text', [], false, content)
   const r = row(content)
   button(r, 'Export layout', () => {

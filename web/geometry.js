@@ -182,3 +182,32 @@ export function calibrate(photo, targets) {
     return [snap(0.1 + 0.8 * u), snap(0.15 + 0.7 * v)]
   })
 }
+
+// Fit a regular figure in projector pixels, then normalize its local mask.
+export function shapeSurface(name, width, height, center = [.5, .5]) {
+  const count = { Triangle: 3, Pentagon: 5, Hexagon: 6, Octagon: 8 }[name]
+  const vertices = Array.from({ length: count || 0 }, (_, i) => {
+    const a = (i * 2 * Math.PI) / count
+    return [Math.sin(a), -Math.cos(a)]
+  })
+  const bounds = [0, 1].map(axis => {
+    const values = vertices.length ? vertices.map(pt => pt[axis]) : [-1, 1]
+    const min = Math.min(...values)
+    return [min, Math.max(...values) - min]
+  })
+  const radius = Math.min(width, height) * .22
+  const size = bounds.map(([, span], i) => radius * span / (i ? height : width))
+  const origin = size.map((d, i) => Math.max(0, Math.min(1 - d, center[i] - d / 2)))
+  const points = [[0,0],[1,0],[1,1],[0,1]].map(pt =>
+    pt.map((v, i) => origin[i] + v * size[i]))
+  const shape = name === 'Circle' ? 'Ellipse' : name === 'Triangle' ? 'Triangle' : 'Quad'
+  const surface = { points, shape, proportional: true }
+  if (count > 3) surface.mask = vertices.map(pt =>
+    pt.map((v, i) => (v - bounds[i][0]) / bounds[i][1]))
+  return surface
+}
+
+export function scalePoints(points, factor) {
+  const center = [0, 1].map(i => points.reduce((sum, pt) => sum + pt[i], 0) / 4)
+  return points.map(pt => pt.map((v, i) => center[i] + (v - center[i]) * factor))
+}

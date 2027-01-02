@@ -1,0 +1,115 @@
+﻿<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Promin · Two rooms</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      body { display: grid; height: 100dvh; grid-template-rows: auto minmax(0, 1fr); }
+      .switcher { display: flex; align-items: center; gap: 6px; padding: 8px; }
+      .switcher a { margin-left: auto; }
+      .rooms { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+      iframe { width: 100%; height: 100%; border: 0; min-height: 0; }
+      [hidden] { display: none; }
+      dialog { width: min(420px, 94vw); }
+      dialog input { width: 100%; }
+      #error { color: #ffab88; }
+      @media (min-width: 960px) {
+        .rooms.split { grid-template-columns: 1fr 1fr; gap: 2px; background: var(--line); }
+      }
+      @media (max-width: 959px) {
+        #split { display: none; }
+        .switcher > * { font-size: 13px; padding: 10px 7px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="switcher" role="group" aria-label="Room view">
+      <button id="first">Room 1</button>
+      <button id="second">Room 2</button>
+      <button id="split">Side by side</button>
+      <button id="edit" aria-label="Change second room" hidden>Change</button>
+      <a href="./">Exit</a>
+    </div>
+    <div class="rooms">
+      <iframe title="Room 1" src="./" referrerpolicy="no-referrer"></iframe>
+      <iframe title="Room 2" hidden referrerpolicy="no-referrer"></iframe>
+    </div>
+    <dialog aria-labelledby="heading">
+      <form autocomplete="off">
+        <h2 id="heading">Connect Room 2</h2>
+        <p>Paste the private Studio link from the other Promin server. Promin keeps it only for this session.</p>
+        <label>Controller link
+          <input type="url" required autocomplete="off" spellcheck="false" autocapitalize="none" />
+        </label>
+        <p id="error" role="alert"></p>
+        <div class="row">
+          <button class="on">Open room</button>
+          <button type="button" id="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <script>
+      const [first, second, split, edit] = document.querySelectorAll('.switcher button')
+      const rooms = document.querySelector('.rooms')
+      const [left, right] = rooms.querySelectorAll('iframe')
+      const dialog = document.querySelector('dialog')
+      const input = dialog.querySelector('input')
+      const error = document.querySelector('#error')
+      const wide = matchMedia('(min-width: 960px)')
+      let view = first
+
+      function show(next) {
+        if (next !== first && !right.hasAttribute('src')) {
+          dialog.showModal()
+          return
+        }
+        view = next
+        rooms.classList.toggle('split', view === split)
+        left.hidden = view === second
+        right.hidden = view === first
+        for (const button of [first, second, split]) {
+          button.classList.toggle('on', button === view)
+          button.setAttribute('aria-pressed', button === view)
+        }
+      }
+      for (const button of [first, second, split]) button.onclick = () => show(button)
+      wide.onchange = () => {
+        if (!wide.matches && view === split) show(first)
+      }
+      edit.onclick = () => dialog.showModal()
+      document.querySelector('#cancel').onclick = () => dialog.close()
+      dialog.onclose = () => {
+        input.value = ''
+        error.textContent = ''
+      }
+      dialog.querySelector('form').onsubmit = event => {
+        event.preventDefault()
+        const url = new URL(input.value)
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            !/^\/\d+\/?$/.test(url.pathname) || url.search || url.hash) {
+          error.textContent = 'Use the Studio link that ends with the numeric room key.'
+          return
+        }
+        if (location.protocol === 'https:' && url.protocol !== 'https:') {
+          error.textContent = 'Use an HTTPS link for Room 2 on this secure page.'
+          return
+        }
+        if (!url.pathname.endsWith('/')) url.pathname += '/'
+        if (url.href === left.src) {
+          error.textContent = 'This link already controls Room 1.'
+          return
+        }
+        if (url.href !== right.src) right.src = url.href
+        edit.hidden = false
+        dialog.close()
+        show(wide.matches ? split : second)
+      }
+      show(first)
+      dialog.showModal()
+    </script>
+  </body>
+</html>

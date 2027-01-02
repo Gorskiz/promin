@@ -5,6 +5,24 @@ const check = (a, b, epsilon = 1e-8) => assert.ok(Math.abs(a - b) < epsilon, a +
 const compare = (a, b) => a.forEach((v, i) => check(v, b[i]))
 
 async function geometry() {
+  const { shapeSurface, scalePoints } = await import('../web/geometry.js')
+  for (const [w, h] of [[1280, 720], [1024, 768], [720, 1280]]) {
+    for (const name of ['Circle', 'Square', 'Triangle', 'Pentagon', 'Hexagon', 'Octagon']) {
+      const { points, mask } = shapeSurface(name, w, h)
+      const [[x, y], , [a, b]] = scalePoints(points, .8)
+      compare([x + a, y + b], [1, 1])
+      const dx = (a - x) * w, dy = (b - y) * h
+      if (name === 'Triangle') check(dy, dx * Math.sqrt(3) / 2)
+      else if (!mask) check(dx, dy)
+      else {
+        const lengths = mask.map(([u, v], i) => {
+          const [r, t] = mask[(i + 1) % mask.length]
+          return Math.hypot((u - r) * dx, (v - t) * dy)
+        })
+        lengths.forEach(length => check(length, lengths[0]))
+      }
+    }
+  }
   const { mapPoint, mappedWarp, calibrate, markers, detectMarkers, unfolded } =
     await import('../web/geometry.js')
   const { warp, full, clipAreas, contourBounds } = await import('../web/engine.js')

@@ -14,7 +14,7 @@ const clone = structuredClone
 const clamp = (x) => Math.max(0, Math.min(1, x))
 const dimensions = ['points', 'mesh', 'curves', 'bendX', 'bendY']
 const picture = ['correction', 'edgeGamma', 'left', 'top', 'right', 'bottom']
-const mapping = [...dimensions, ...picture, 'mask', 'cut', 'round', 'shape', 'output', 'roomPlane']
+const mapping = [...dimensions, ...picture, 'mask', 'cut', 'round', 'shape', 'proportional', 'output', 'roomPlane']
 function replace(target, source, keys) {
   for (const key of keys) {
     if (source[key] === undefined) delete target[key]

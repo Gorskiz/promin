@@ -2,6 +2,14 @@
 
 Select a surface in **Map**. Unlock it to edit. **Close** discards a pending warp, picture adjustment or calibration and stops the temporary preview. Applying a change updates that surface across scenes. Use **Undo** to reverse it.
 
+## Stack shapes
+
+In **Map**, tap a shape under **Add shape** to place it over the selected surface. Drag inside to move it. Drag a corner to resize around the center. Turn off **Keep proportions** to fit individual corners to a tilted wall.
+
+For concentric circles, tap **Circle**, then **Stack copy** and **−10%**. Choose a different source for the smaller circle in **Create**. Select either circle by name in the surface list to edit it, even when it's covered. **Raise** and **Lower** change the stacking order.
+
+For custom outlines, use **Draw mask**. Tap to add points, drag existing points to adjust them, then tap **Done**.
+
 ## Pass an animation behind a gap
 
 1. In **Map**, fit a surface to each cupboard. Give both the same **Group** name to leave other surfaces alone.
