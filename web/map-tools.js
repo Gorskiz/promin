@@ -1,4 +1,5 @@
-﻿import { warp, valid, full, W, H } from './engine.js'
+﻿import { columns, rows, frames, decoder } from './depth.js'
+import { warp, valid, full, W, H } from './engine.js'
 import {
   mappedWarp,
   unfolded,
@@ -29,6 +30,7 @@ export function mapTools(api) {
     button(group, 'Warp mesh', () => edit(api))
     button(group, 'Color & blend', () => color(api))
     button(group, 'Calibrate', () => camera(api))
+    button(group, 'Depth wave', () => depthWave(api))
   }
   button(group, '3D room', () => room(api))
   button(group, 'Profiles', () => profiles(api))
@@ -580,4 +582,126 @@ function profiles(api) {
       panel.close()
     })
   }
+}
+
+function depthWave(api) {
+  const { p, panel, content, el, button, previewMapping, request } = api
+  const s = api.surface(), scene = api.scene(), output = s.output || api.view || 1
+  open(api, 'Depth wave')
+  el('p', content, 'Use a live projector on output ' + output +
+    '. Fix the camera beside the projector, facing the same way. Keep the entire surface in view. The scan flashes alternating stripes for about 26 seconds. Keep the scene still.')
+  el('small', content, 'Camera frames stay here. Apply uploads a relative depth image and replaces this layer.')
+  const status = el('p', content)
+  if (!s.output && p.surfaces.length >= 64) {
+    status.textContent = 'Assign this surface to one projector before scanning.'
+    return
+  }
+  let id = 'depth-scan'
+  while (p.surfaces.some(item => item.id === id)) id += '-'
+  const surfaces = p.surfaces.filter(item => item !== s || !s.output)
+  surfaces.push({ ...s, id, output })
+  if (!navigator.mediaDevices?.getUserMedia) {
+    status.textContent = 'Open the controller over HTTPS or localhost to use the camera.'
+    return
+  }
+  if (p.black || p.grid || p.solo || p.auto || p.mix || p.pad || p.fx?.length || s.blank || s.hidden) {
+    status.textContent = 'Show the surface and turn off blackout, grid, solo, playlist, mixing and effects first.'
+    return
+  }
+  const video = el('video', content)
+  video.muted = video.playsInline = true
+  video.style.cssText = 'width:100%;max-height:32vh'
+  const map = el('canvas', content)
+  map.width = columns
+  map.height = rows
+  map.style.cssText = 'width:100%;max-height:32vh;display:none'
+  let stream, closed = false
+  function stop() {
+    stream?.getTracks().forEach(track => track.stop())
+    stream = null
+    video.srcObject = null
+    previewMapping(null)
+  }
+  panel.addEventListener('close', () => { closed = true; stop() }, { once: true })
+  const validScan = () => !closed && panel.open && current(api) && api.scene() === scene && api.surface() === s
+  const start = button(content, 'Start camera', async () => {
+    start.disabled = true
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      if (!validScan()) return stop()
+      video.srcObject = stream
+      await video.play()
+      start.hidden = true
+      scan.hidden = false
+      status.textContent = 'Check framing, then hold the camera still.'
+    } catch {
+      stop()
+      status.textContent = 'Camera unavailable. Check camera permissions.'
+    } finally {
+      start.disabled = false
+    }
+  })
+  const scan = button(content, 'Scan surface', async () => {
+    scan.hidden = true
+    const capture = document.createElement('canvas')
+    const w = capture.width = Math.min(960, video.videoWidth)
+    const h = capture.height = Math.round(w * video.videoHeight / video.videoWidth)
+    const ctx = capture.getContext('2d', { willReadFrequently: true })
+    const depth = decoder(w, h)
+    let previous
+    try {
+      for (let frame = 0; frame < frames; frame++) {
+        if (!validScan()) return
+        status.textContent = 'Scanning ' + (frame + 1) + ' / ' + frames
+        previewMapping({
+          ...p,
+          surfaces,
+          scenes: p.scenes.map(item => ({
+            ...item, renders: undefined,
+            layers: { ...item.layers, [id]: { source: 'Grid', scan: frame } },
+          })),
+        })
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        if (!validScan()) return
+        if (document.hidden || !stream.active || video.readyState < 2) throw Error('Camera interrupted. Retry with this window active.')
+        ctx.drawImage(video, 0, 0, w, h)
+        const data = ctx.getImageData(0, 0, w, h).data
+        const light = new Uint8Array(w * h)
+        for (let i = 0; i < light.length; i++) light[i] = data[4 * i + 1]
+        if (frame % 2) depth.pair(previous, light)
+        else previous = light
+      }
+      const pixels = depth.result()
+      const paint = map.getContext('2d'), image = paint.createImageData(columns, rows)
+      pixels.forEach((v, i) => image.data.set([v, v, v, 255], i * 4))
+      paint.putImageData(image, 0, 0)
+      video.hidden = true
+      map.style.display = 'block'
+      apply.hidden = false
+      status.textContent = 'Relative depth preview. Black areas had no reliable reading. Close to discard.'
+    } catch (error) {
+      status.textContent = error.message
+      start.hidden = false
+    } finally {
+      stop()
+    }
+  })
+  const apply = button(content, 'Apply depth wave', async () => {
+    if (!validScan()) return
+    apply.disabled = true
+    try {
+      const blob = await new Promise(resolve => map.toBlob(resolve))
+      if (!blob) throw Error('Could not encode depth image.')
+      const file = await request('upload/png', blob)
+      if (!validScan()) return
+      commit(api, () => {
+        p.assets.push({ file, name: 'Depth wave - ' + s.name, depthWave: true })
+        scene.layers[s.id] = { source: file, fit: 'Stretch', depthWave: true, speed: 1 }
+      })
+    } catch (error) {
+      status.textContent = error.message
+      apply.disabled = false
+    }
+  })
+  scan.hidden = apply.hidden = true
 }

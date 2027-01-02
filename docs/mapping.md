@@ -19,6 +19,17 @@ Blank boxes block the layers below them across scenes. **Hide** reveals the laye
 
 The calculation assumes one flat plane. Bright objects can confuse detection. Use separate captures for walls at different angles and refine uneven surfaces by hand.
 
+## Depth wave
+
+1. Map an unlocked surface and use a live browser receiver. Turn off Grid, Solo, blackout, playlist, mixing and effects. For a shared surface, select the projector to scan. The saved layer will play on all outputs assigned to the surface.
+2. Open the controller over HTTPS or localhost. Mount the camera to the left or right of the projector, facing the same direction, with the full surface in frame. Dim ambient light and keep the camera and objects still.
+3. Choose **Map → Depth wave → Start camera**. **Scan surface** flashes 26 alternating stripe patterns over about 26 seconds. Keep the controller in the foreground. Avoid scanning around anyone sensitive to flashing light.
+4. Check the grayscale preview. Black indicates unreadable cells. Close to discard or **Apply depth wave** to replace the current scene's layer and add the depth PNG to the media library. Camera frames stay on the controller. Adjust **Speed** in Create.
+
+The scan decodes complementary Gray codes into a 128 × 64 map. It estimates relative relief from horizontal displacement after removing a fitted plane. Camera placement sets the direction of the wave. This is not a metric 3D model. Perspective, shadows, reflective objects and receiver lag can distort it. If the preview looks noisy, reduce the angle between camera and projector and check that the receiver follows the stripes. Rescan after moving the projector or subject.
+
+Run `node tests/depth.cjs` with Playwright and Chrome to exercise the scanner and both WebGL renderers using a simulated camera.
+
 ## Refine the result
 
 - **Warp mesh** adjusts 25 points. Drag a point, or select one with Previous and Next and nudge it by one output pixel. The four outer corners are shared with the main editor. Edits that flip a mesh triangle are rejected. Reset mesh clears offsets and keeps the corners.

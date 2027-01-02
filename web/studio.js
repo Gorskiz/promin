@@ -677,6 +677,11 @@ function assignSource(b, file, cameraMode) {
   const asset = p.assets.find((a) => a.file === file)
   b.react = !!cameraMode || flowNames.includes(file) || (!!asset && !asset.contour) || festive.includes(file) || nyeNames.includes(file)
   b.source = file
+  delete b.depthWave
+  if (asset?.depthWave) {
+    b.depthWave = true
+    b.react = b.span = false
+  }
   if (cameraMode) {
     b.cameraMode = cameraMode
     b.span = false
@@ -697,7 +702,7 @@ function assignSource(b, file, cameraMode) {
       b.speed = 1
       if (p.surfaces.length === 1) b.span = false
     }
-    b.fit = asset.portrait ? 'Stretch' : 'Contain'
+    b.fit = asset.portrait || asset.depthWave ? 'Stretch' : 'Contain'
     b.zoom = 1
     b.panX = b.panY = 0
   }

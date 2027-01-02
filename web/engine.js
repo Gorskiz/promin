@@ -1,3 +1,4 @@
+import { stripes } from './depth.js'
 import { nyeNames, drawNYE } from './nye.js'
 import { CELEBRATION_MS, newYearProject, drawMidnight } from './countdown.js'
 import { reactiveLayer, WallPulse } from './beat.js'
@@ -151,6 +152,7 @@ export function flowPreview(c, source, t, audio, time, motion, aspect = W/H) {
 }
 
 export function pattern(c, b, t, beat, now, name, receiver, energy = 0) {
+  if (b.source === 'Grid' && Number.isInteger(b.scan)) return stripes(c, W, H, b.scan)
   if (flowNames.includes(b.source)) return flowPreview(c, b.source, t, [energy,energy*.6,.35])
   const color = b.color || '#82b0ff'
   c.fillStyle = '#04060c'
@@ -591,6 +593,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
  uniform vec4 correction;
  uniform float edgeGamma;
  uniform float traceTime;
+ uniform float depthPhase;
  #ifdef DETAILS
  varying mediump vec3 tween;
  #endif
@@ -640,6 +643,12 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
    vec2 uv=sampleAt*crop.xy+crop.zw;
    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))) discard;
    vec4 c=texture2D(img,uv*tile.xy+tile.zw);
+   if(depthPhase > 0.) {
+     float phase=fract(c.r*.86-depthPhase);
+     float wave=pow(.5+.5*cos(6.283185*phase),4.);
+     vec3 color=.55+.45*cos(6.283185*(phase+vec3(.69,.13,.0)));
+     c.rgb=step(.02,c.r)*wave*color;
+   }
    #ifdef WALL_PULSE
    #ifdef DETAILS
    if(traceTime < -2.5) {
@@ -681,7 +690,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
   function compileMesh(prefix, name) {
     const programId = program(gl, prefix + vertex, prefix + fragment(name), ['p', 'uv', 'nextPose'])
     const locations = { pg: programId }
-    for (const name of ['wallSpace','picture','traceTime','crop','tile','bass','opacity','edges',
+    for (const name of ['wallSpace','picture','traceTime','depthPhase','crop','tile','bass','opacity','edges',
                         'correction','edgeGamma','multiply','hit0','hit1','hit2','score','framing','drift','spin'])
       locations[name] = gl.getUniformLocation(programId, name)
     if (name === 'Crystal orbit') {
@@ -1149,7 +1158,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         s.left || s.top || s.right || s.bottom || (s.shape && s.shape !== 'Quad')) return false
     const { layer: b, level } = reactiveLayer(scene.layers[s.id], clock, inputLevel)
     if (flowKey(b, p)) return false
-    if (b.span || b.contour || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
+    if (b.span || b.contour || b.depthWave || b.source === 'Studio feed' || (b.blend && b.blend !== 'Normal')) return false
     const procedural = isPattern(b.source)
     const loopVideo = !procedural && p.assets?.some(a => a.file === b.source && a.tides)
     if (movies.get(b.source)?.frames) return false
@@ -1623,6 +1632,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
         let motion, details, detailRect
         let needsBlend = !opaque
         gl.uniform1f(traceTime, -1)
+        gl.uniform1f(uniforms.depthPhase, b.depthWave ? 1 + (t % 5) / 5 : 0)
         gl.uniform4f(crop, 1, 1, 0, 0)
         gl.uniform4f(tile, 1, 1, 0, 0)
         if (key) {
@@ -1776,6 +1786,7 @@ export function renderer(canvas, getURL, makePatterns, setBounds, hdmi = false) 
             b.color,
             b.speed,
             b.until,
+            b.scan,
             b.span && s.points,
             start,
             p.bpm,

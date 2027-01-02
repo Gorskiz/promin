@@ -335,7 +335,7 @@ fn modules(receiver: bool) -> Router<Shared> {
             router=router.route(concat!("/",$file,".js"),get(||async { ([(header::CONTENT_TYPE,"text/javascript")],include_str!(concat!("../web/",$file,".js"))) }));
         )*};
     }
-    scripts!("spray", "fx", "geometry", "interaction", "flow", "acid", "prism", "chroma");
+    scripts!("spray", "fx", "geometry", "interaction", "flow", "acid", "prism", "chroma", "depth");
     if receiver {
         scripts!("beat");
     } else {
